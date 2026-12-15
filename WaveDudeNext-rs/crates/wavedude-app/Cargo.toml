@@ -1,0 +1,15 @@
+[package]
+name = "wavedude-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wavedude"
+path = "src/main.rs"
+
+[dependencies]
+wavedude-core = { path = "../wavedude-core" }
+gpui-kit = "1"
+smallvec = "1"
+image = { version = "0.25", default-features = false }

@@ -1,0 +1,105 @@
+//! Paints the scene image (red = index × 100, blue = absorption) from the background and the parts.
+
+pub mod shapes;
+
+pub use shapes::*;
+
+use crate::engine::ScenePixels;
+use crate::model::Part;
+use rayon::prelude::*;
+
+const SUPER: usize = 4;
+
+/// Paints `parts` (enabled ones, in list order) over a canvas of the background index.
+pub fn paint_scene(width: usize, height: usize, background_index: f64, parts: &[Part], ctx: &WaveContext) -> ScenePixels {
+    let red = (background_index * 100.0).round().clamp(0.0, 255.0) as u8;
+    let mut pixels = ScenePixels::blank(width, height, red);
+    paint_parts(&mut pixels, background_index, parts, ctx);
+    pixels
+}
+
+/// Paints parts onto existing pixels (the decoded scene image, or a blank canvas).
+pub fn paint_parts(pixels: &mut ScenePixels, background_index: f64, parts: &[Part], ctx: &WaveContext) {
+    for part in parts.iter().filter(|p| p.enabled) {
+        paint_part(pixels, background_index, part, ctx);
+    }
+}
+
+fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &WaveContext) {
+    let prepared = Prepared::new(part, background, ctx);
+    let (w, h) = (pixels.width, pixels.height);
+    let r = prepared.extent;
+    let x0 = ((part.x as f64 - r).floor().max(0.0)) as usize;
+    let x1 = (((part.x as f64 + r).ceil()) as i64).clamp(0, w as i64 - 1) as usize;
+    let y0 = ((part.y as f64 - r).floor().max(0.0)) as usize;
+    let y1 = (((part.y as f64 + r).ceil()) as i64).clamp(0, h as i64 - 1) as usize;
+    if x0 > x1 || y0 > y1 || part.x as usize >= w + r as usize + 1 {
+        return;
+    }
+    let (sin, cos) = part.angle.to_radians().sin_cos();
+    let (px, py) = (part.x as f64, part.y as f64);
+    let bgra = &mut pixels.bgra;
+    let rows = &mut bgra[y0 * w * 4..(y1 + 1) * w * 4];
+    rows.par_chunks_mut(w * 4).enumerate().for_each(|(ry, row)| {
+        let y = y0 + ry;
+        for x in x0..=x1 {
+            let to_frame = |fx: f64, fy: f64| {
+                let (dx, dy) = (fx - px, fy - py);
+                (cos * dx + sin * dy, -sin * dx + cos * dy)
+            };
+            let (u, v) = to_frame(x as f64, y as f64);
+            let (centre, depth) = prepared.eval_depth(u, v);
+            let px4 = &mut row[x * 4..x * 4 + 4];
+            if let Some(m) = centre {
+                if depth > 2.0 {
+                    apply(px4, &[Some(m)]);
+                    continue;
+                }
+            }
+            // supersample near edges
+            let mut samples: [Option<Material>; SUPER * SUPER] = [None; SUPER * SUPER];
+            let mut any = false;
+            for sy in 0..SUPER {
+                for sx in 0..SUPER {
+                    let fx = x as f64 + (sx as f64 + 0.5) / SUPER as f64 - 0.5;
+                    let fy = y as f64 + (sy as f64 + 0.5) / SUPER as f64 - 0.5;
+                    let (u, v) = to_frame(fx, fy);
+                    let s = prepared.eval(u, v);
+                    any |= s.is_some();
+                    samples[sy * SUPER + sx] = s;
+                }
+            }
+            if any {
+                apply(px4, &samples);
+            }
+        }
+    });
+}
+
+/// Blends the samples of a pixel (None = the part is not there) into the pixel.
+fn apply(px: &mut [u8], samples: &[Option<Material>]) {
+    let n = samples.len() as f64;
+    let hits: Vec<&Material> = samples.iter().flatten().collect();
+    let cover = hits.len() as f64 / n;
+    let mirrors = hits.iter().filter(|m| m.mirror).count() as f64;
+    let existing_red = px[2] as f64;
+    let red = if mirrors / n >= 0.5 {
+        0.0
+    } else {
+        let solid: Vec<&&Material> = hits.iter().filter(|m| !m.mirror).collect();
+        if solid.is_empty() {
+            existing_red
+        } else {
+            let avg = solid.iter().map(|m| (m.index * 100.0).clamp(0.0, 255.0)).sum::<f64>() / solid.len() as f64;
+            let c = solid.len() as f64 / n;
+            existing_red * (1.0 - c) + avg * c
+        }
+    };
+    let _ = cover;
+    px[2] = red.round().clamp(0.0, 255.0) as u8;
+    let blue = hits.iter().map(|m| m.absorb).sum::<f64>() / n;
+    let blue = blue.round().clamp(0.0, 255.0) as u8;
+    if blue > px[0] {
+        px[0] = blue;
+    }
+}
