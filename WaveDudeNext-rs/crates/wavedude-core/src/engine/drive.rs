@@ -9,6 +9,8 @@ use super::emitter::{Emitter, EmitterState};
 use super::scene::SceneData;
 use std::collections::HashMap;
 
+/// Set on a table entry whose drive is added to the field rather than blended in.
+pub const ADDITIVE: u32 = 0x8000_0000;
 /// A drive value at or above this means "this source does nothing at this step" (a detached emitter).
 /// A finite sentinel, because fast-math shaders may not honour NaN.
 pub const SKIP_DRIVE: f32 = 3.0e38;
@@ -99,7 +101,8 @@ impl SourceTable {
             add(scene.index(s.x as i32, s.y as i32), s.level as usize);
         }
         for (i, e) in emitters.iter().enumerate() {
-            add(scene.index(e.x as i32, e.y as i32), LEVEL_SLOTS + i);
+            let flag = if e.additive { ADDITIVE } else { 0 };
+            add(scene.index(e.x as i32, e.y as i32), (LEVEL_SLOTS + i) | flag as usize);
         }
         let mut t = SourceTable::default();
         t.starts.push(0);

@@ -33,7 +33,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<ScenePixels, String> {
         };
         bgra[i * 4..i * 4 + 4].copy_from_slice(&[b, g, r, a]);
     }
-    Ok(ScenePixels { width: w, height: h, bgra })
+    Ok(ScenePixels { width: w, height: h, bgra, kerr: Vec::new(), dump: Vec::new() })
 }
 
 /// The scene the engine sees: the image (or a blank canvas) with the enabled parts painted in.

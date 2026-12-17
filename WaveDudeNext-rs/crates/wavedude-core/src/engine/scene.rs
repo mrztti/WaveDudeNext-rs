@@ -12,6 +12,10 @@ pub struct ScenePixels {
     pub width: usize,
     pub height: usize,
     pub bgra: Vec<u8>,
+    /// Kerr coefficient and response time per pixel; empty unless a part is nonlinear.
+    pub kerr: Vec<[f32; 2]>,
+    /// Coverage of absorber parts (they change no index, so the outline needs its own mask); empty without one.
+    pub dump: Vec<u8>,
 }
 
 impl ScenePixels {
@@ -21,7 +25,7 @@ impl ScenePixels {
             px[2] = red;
             px[3] = 255;
         }
-        ScenePixels { width, height, bgra }
+        ScenePixels { width, height, bgra, kerr: Vec::new(), dump: Vec::new() }
     }
     pub fn set_bgra(&mut self, x: usize, y: usize, v: [u8; 4]) {
         let i = (y * self.width + x) * 4;
@@ -65,6 +69,8 @@ pub struct SceneData {
     max_c2: f32,
     image_sources: Vec<ImageSource>,
     pub image_scale: f64,
+    /// Kerr coefficient and response time on the padded grid; empty for a linear scene.
+    pub kerr: Vec<[f32; 2]>,
 }
 
 impl SceneData {
@@ -131,7 +137,19 @@ impl SceneData {
                 max_c2 = v;
             }
         }
-        SceneData { width: w, height: h, rim, stride, rows, edges: s.edges, c2, damp, max_c2, image_sources, image_scale: 1.0 }
+        // the nonlinearity follows the material into the rim; the ring around the grid stays linear
+        let mut kerr = Vec::new();
+        if p.kerr.iter().any(|k| k[0] > 0.0) {
+            kerr = vec![[0.0f32; 2]; stride * rows];
+            for gy in 0..gh {
+                let y = (gy as i64 - rim as i64).clamp(0, h as i64 - 1) as usize;
+                for gx in 0..gw {
+                    let x = (gx as i64 - rim as i64).clamp(0, w as i64 - 1) as usize;
+                    kerr[(gy + 1) * stride + gx + 1] = p.kerr[y * w + x];
+                }
+            }
+        }
+        SceneData { width: w, height: h, rim, stride, rows, edges: s.edges, c2, damp, max_c2, image_sources, image_scale: 1.0, kerr }
     }
 
     pub fn rim(&self) -> usize {

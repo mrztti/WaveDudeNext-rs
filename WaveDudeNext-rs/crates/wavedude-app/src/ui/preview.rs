@@ -487,6 +487,27 @@ impl Shell {
             });
         }
         let mut lines: Vec<(Pos2, Pos2, bool)> = Vec::new();
+        // a laser shows its aperture and an arrow along the beam; the selected one can be turned by its tip
+        for (i, x) in p.sources.iter().enumerate() {
+            let Some(l) = &x.laser else { continue };
+            let selected = sel == Sel::Source(i) || hl.contains(&ItemRef::Source(i));
+            let (dx, dy) = l.direction();
+            let (cx, cy, half) = (x.x as f64, x.y as f64, l.width / 2.0);
+            let tip = to_screen(cx + dx * crate::app::LASER_ARROW, cy + dy * crate::app::LASER_ARROW);
+            if d.handles_in_preview || selected {
+                lines.push((to_screen(cx + dy * half, cy - dx * half), to_screen(cx - dy * half, cy + dx * half), selected));
+                lines.push((to_screen(cx, cy), tip, selected));
+            }
+            if sel == Sel::Source(i) {
+                items.push(Item {
+                    what: DragWhat::LaserAim(i),
+                    pos: tip,
+                    selected: true,
+                    look: Look::Round,
+                    label: String::new(),
+                });
+            }
+        }
         for (i, x) in p.probes.iter().enumerate() {
             if (x.layer == ProbeLayer::Field) != (layer == 0) {
                 continue;

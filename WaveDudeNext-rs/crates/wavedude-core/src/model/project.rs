@@ -118,6 +118,15 @@ impl Project {
         self.sources.len() - 1
     }
 
+    pub fn add_laser(&mut self, x: i32, y: i32) -> usize {
+        let name = next_name("Laser", self.sources.iter().map(|s| s.name.as_str()));
+        let mut s = Source::new(&name, x, y);
+        s.laser = Some(Laser::default());
+        s.normalize();
+        self.sources.push(s);
+        self.sources.len() - 1
+    }
+
     pub fn add_part(&mut self, kind: PartKind, x: i32, y: i32) -> usize {
         let name = next_name(kind.stem(), self.parts.iter().map(|p| p.name.as_str()));
         let mut p = Part::new(kind, &name, x, y);

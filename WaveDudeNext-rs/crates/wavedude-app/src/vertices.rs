@@ -86,7 +86,7 @@ pub fn list(p: &Part) -> Vec<Vertex> {
                 out.push(corner(k, (r * a.cos(), r * a.sin())));
             }
         }
-        PartKind::Rectangle | PartKind::GrinLens => {
+        PartKind::Rectangle | PartKind::GrinLens | PartKind::Absorber => {
             let (hl, hw) = (
                 p.num("Length") / 2.0,
                 if p.kind == PartKind::GrinLens {
@@ -130,6 +130,13 @@ pub fn list(p: &Part) -> Vec<Vertex> {
                     at: (q.x, q.y),
                 });
             }
+        }
+        PartKind::KerrRing => {
+            let half = p.num("BusLength") / 2.0;
+            let offset = p.num("Radius") + p.num("CoreWidth") + p.num("Gap");
+            out.push(corner(0, (p.num("Radius"), 0.0)));
+            out.push(corner(1, (half, offset)));
+            out.push(corner(2, (-half, offset)));
         }
         PartKind::Fiber => {
             for (k, n) in p.nodes.iter().enumerate() {
@@ -211,6 +218,17 @@ fn drag_corner(p: &mut Part, index: usize, (u, v): (f64, f64), target: (f64, f64
             } else {
                 p.set_num("Length", 2.0 * u.abs());
                 p.set_num("Width", 2.0 * v.abs());
+            }
+        }
+        PartKind::Absorber => {
+            p.set_num("Length", 2.0 * u.abs());
+            p.set_num("Width", 2.0 * v.abs());
+        }
+        PartKind::KerrRing => {
+            if index == 0 {
+                p.set_num("Radius", u.hypot(v));
+            } else {
+                p.set_num("BusLength", 2.0 * u.abs());
             }
         }
         PartKind::GrinLens => {

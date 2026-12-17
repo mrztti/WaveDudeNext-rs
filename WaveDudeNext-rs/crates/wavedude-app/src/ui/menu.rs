@@ -1,7 +1,7 @@
 //! The menu bar: File, Edit, View, Simulation, Help, with the original's entries, icons and shortcuts.
 
 use eframe::egui;
-use wavedude_core::model::Part;
+use wavedude_core::model::{Part, PartKind};
 use wavedude_core::runs::PreviewQuality;
 
 use super::widgets::{menu_item, sub_menu};
@@ -225,6 +225,11 @@ impl Shell {
             ui.close();
         }
         ui.separator();
+        let absorber = matches!(self.app.sel, Sel::Part(i) if self.app.project.parts.get(i).is_some_and(|p| p.kind == PartKind::Absorber));
+        if menu_item(ui, None, "Attach to waveguide end", "", absorber, None).clicked() {
+            self.app.attach_selected_absorber();
+            ui.close();
+        }
         let part = matches!(self.app.sel, Sel::Part(_));
         if menu_item(ui, None, "Rotate 90° clockwise", "", part, None).clicked() {
             self.app.transform_part(Part::rotate_90);

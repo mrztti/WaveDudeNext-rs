@@ -186,10 +186,10 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
             v
         }
         Sel::Source(i) => {
-            let Some(_) = p.sources.get(i) else {
+            let Some(source) = p.sources.get(i) else {
                 return vec![];
             };
-            vec![
+            let mut v = vec![
                 f("General", "Name", "Name", Kind::Text),
                 flag("General", "Enabled", "Enabled"),
                 num("Position", "X", "X"),
@@ -218,7 +218,21 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
                 num("Random", "RandomPhase", "Random phase"),
                 num("Random", "RandomOffWidth", "Random off width"),
                 num("Random", "RandomPosition", "Random position"),
-            ]
+            ];
+            if source.laser.is_some() {
+                // a laser lays out its own emitters
+                v.retain(|f| f.section != "Array" && f.section != "Random");
+                let at = v.iter().position(|f| f.section == "Wave").unwrap_or(v.len());
+                let beam = [
+                    num("Beam", "LaserAngle", "Direction (degrees, clockwise)"),
+                    num("Beam", "BeamWidth", "Beam width (cells)"),
+                    num("Beam", "Focus", "Focus distance (0 = collimated)"),
+                    num("Beam", "LaserPower", "Power (multiplies amplitude)"),
+                    flag("Beam", "OneWay", "Emit forwards only"),
+                ];
+                v.splice(at..at, beam);
+            }
+            v
         }
         Sel::Part(i) => {
             let Some(part) = p.parts.get(i) else {
@@ -234,6 +248,7 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
             for d in part.kind.spec() {
                 let sec: &'static str = match d.category {
                     "Coating" => "Coating",
+                    "Kerr" => "Kerr",
                     "Material" => "Material",
                     _ => "Shape",
                 };
@@ -497,6 +512,11 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
                 "RandomPhase" => fmt_num(s.array.random_phase),
                 "RandomOffWidth" => fmt_num(s.array.random_off_width),
                 "RandomPosition" => fmt_num(s.array.random_position),
+                "LaserAngle" => s.laser.as_ref().map(|l| fmt_num(l.angle)).unwrap_or_default(),
+                "BeamWidth" => s.laser.as_ref().map(|l| fmt_num(l.width)).unwrap_or_default(),
+                "Focus" => s.laser.as_ref().map(|l| fmt_num(l.focus)).unwrap_or_default(),
+                "LaserPower" => s.laser.as_ref().map(|l| fmt_num(l.power)).unwrap_or_default(),
+                "OneWay" => b(s.laser.as_ref().is_some_and(|l| l.one_way)),
                 _ => String::new(),
             }
         }
@@ -759,6 +779,31 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 }
                 "RandomPosition" => {
                     s.array.random_position = fnum().unwrap_or(s.array.random_position)
+                }
+                "LaserAngle" => {
+                    if let (Some(l), Some(x)) = (&mut s.laser, fnum()) {
+                        l.angle = x
+                    }
+                }
+                "BeamWidth" => {
+                    if let (Some(l), Some(x)) = (&mut s.laser, fnum()) {
+                        l.width = x
+                    }
+                }
+                "Focus" => {
+                    if let (Some(l), Some(x)) = (&mut s.laser, fnum()) {
+                        l.focus = x
+                    }
+                }
+                "LaserPower" => {
+                    if let (Some(l), Some(x)) = (&mut s.laser, fnum()) {
+                        l.power = x
+                    }
+                }
+                "OneWay" => {
+                    if let Some(l) = &mut s.laser {
+                        l.one_way = pb(v)
+                    }
                 }
                 _ => {}
             }

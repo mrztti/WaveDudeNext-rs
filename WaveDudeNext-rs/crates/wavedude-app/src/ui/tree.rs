@@ -45,6 +45,9 @@ impl Shell {
                 {
                     self.app.add_source();
                 }
+                if text_icon_button(ui, &ic::LASER, true, "Laser", "Add a directional laser source", false).clicked() {
+                    self.app.add_laser();
+                }
                 let probe = text_icon_button(ui, &ic::PROBE, true, "Probe", "Add a probe", true);
                 egui::Popup::menu(&probe).show(|ui| self.probe_menu(ui));
                 let part =
@@ -122,6 +125,8 @@ impl Shell {
             ZonePlate,
             Diffuser,
             InterferenceFilter,
+            Absorber,
+            KerrRing,
         ] {
             entry(self, ui, k);
         }
@@ -367,7 +372,7 @@ impl Shell {
                             row(
                                 ui,
                                 2,
-                                ic::SOURCE.clone(),
+                                if s.laser.is_some() { ic::LASER.clone() } else { ic::SOURCE.clone() },
                                 &s.name,
                                 Some(Sel::Source(i)),
                                 Some(s.enabled),

@@ -17,12 +17,17 @@ use wavedude_gpu::GpuContext;
 
 use crate::props::{self, Sel};
 
+/// Length in cells of the arrow that shows and turns a laser's direction.
+pub const LASER_ARROW: f64 = 40.0;
+
 #[derive(Clone, Copy, Debug)]
 pub enum DragWhat {
     Source(usize),
     Part(usize),
     ProbeA(usize),
     ProbeB(usize),
+    /// The arrow tip that turns a laser.
+    LaserAim(usize),
     /// A vertex of a part's shape: the part, the vertex's role and its index.
     Vertex(usize, crate::vertices::Role, usize),
 }
@@ -213,22 +218,18 @@ pub struct WaveApp {
     prepare_slot: Arc<Mutex<Option<Result<Prepared, String>>>>,
 }
 
+/// The original program's examples and the port's own, in the order of their numbers.
 fn find_examples() -> Vec<(String, PathBuf)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Examples");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().map(|x| x == "wdproj").unwrap_or(false))
-                .map(|p| {
-                    (
-                        p.file_stem().unwrap().to_string_lossy().replace('_', " "),
-                        p,
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut v: Vec<(String, PathBuf)> = ["../../../Examples", "../../examples"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(root.join(dir)).ok())
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "wdproj"))
+        .map(|p| (p.file_stem().unwrap().to_string_lossy().replace('_', " "), p))
+        .collect();
     v.sort();
     v
 }
@@ -1058,10 +1059,37 @@ impl WaveApp {
         self.new_spec();
     }
 
+    pub fn add_laser(&mut self) {
+        self.snapshot();
+        let (x, y) = self.centre();
+        let i = self.project.add_laser(x, y);
+        self.sel = Sel::Source(i);
+        self.form_version += 1;
+        self.new_spec();
+    }
+
+    /// Snaps the selected absorber onto the nearest end of a fibre or of a ring's bus.
+    pub fn attach_selected_absorber(&mut self) {
+        let Sel::Part(i) = self.sel else { return };
+        self.snapshot();
+        if self.project.attach_absorber(i, None) {
+            self.form_version += 1;
+            self.rebuild();
+        } else {
+            self.say("There is no fibre or ring to attach to");
+        }
+    }
+
     pub fn add_part(&mut self, kind: PartKind) {
         self.snapshot();
         let (x, y) = self.centre();
         let i = self.project.add_part(kind, x, y);
+        // an absorber added while a waveguide is selected goes straight onto its far end
+        if let Sel::Part(host) = self.sel {
+            if kind == PartKind::Absorber {
+                self.project.attach_absorber(i, Some(host));
+            }
+        }
         self.sel = Sel::Part(i);
         self.form_version += 1;
         self.rebuild();
@@ -1334,6 +1362,7 @@ impl WaveApp {
             DragWhat::Part(i) => (p.parts.get(i).map(|s| (s.x, s.y)), Sel::Part(i)),
             DragWhat::ProbeA(i) => (p.probes.get(i).map(|s| (s.ax, s.ay)), Sel::Probe(i)),
             DragWhat::ProbeB(i) => (p.probes.get(i).map(|s| (s.bx, s.by)), Sel::Probe(i)),
+            DragWhat::LaserAim(i) => (p.sources.get(i).map(|s| (s.x, s.y)), Sel::Source(i)),
             DragWhat::Vertex(i, role, k) => {
                 let at = p
                     .parts
@@ -1346,6 +1375,10 @@ impl WaveApp {
             }
         };
         let start_f = match what {
+            DragWhat::LaserAim(i) => p.sources.get(i).and_then(|s| s.laser.as_ref().map(|l| {
+                let (dx, dy) = l.direction();
+                (f64::from(s.x) + dx * LASER_ARROW, f64::from(s.y) + dy * LASER_ARROW)
+            })),
             DragWhat::Vertex(i, role, k) => p
                 .parts
                 .get(i)
@@ -1443,6 +1476,17 @@ impl WaveApp {
                     s.by = ny;
                 }
             }
+            DragWhat::LaserAim(i) => {
+                let u = d.start_f.0 + f64::from(mouse.0 - d.mouse.0) / f64::from(s);
+                let v = d.start_f.1 + f64::from(mouse.1 - d.mouse.1) / f64::from(s);
+                if let Some(src) = self.project.sources.get_mut(i) {
+                    let (x, y) = (f64::from(src.x), f64::from(src.y));
+                    if let Some(l) = &mut src.laser {
+                        l.angle = (v - y).atan2(u - x).to_degrees().round();
+                    }
+                }
+                d.moved |= mouse != d.mouse;
+            }
             DragWhat::Vertex(i, role, k) => {
                 let target = (
                     d.start_f.0 + f64::from(mouse.0 - d.mouse.0) / f64::from(s),
@@ -1454,7 +1498,7 @@ impl WaveApp {
                 d.moved |= mouse != d.mouse;
             }
         }
-        d.moved |= (nx, ny) != d.start;
+        d.moved |= !matches!(d.what, DragWhat::LaserAim(_)) && (nx, ny) != d.start;
         let part_changed = matches!(d.what, DragWhat::Part(_) | DragWhat::Vertex(..)) && d.moved;
         self.drag = Some(d);
         self.form_version += 1;

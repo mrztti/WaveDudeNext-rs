@@ -25,6 +25,19 @@ pub fn scene_outline(p: &ScenePixels) -> Vec<u8> {
             out[y as usize * w + x as usize] = m.min(255.0) as u8;
         }
     }
+    // absorbers change no index: outline their mask so they can be seen
+    if !p.dump.is_empty() {
+        let inside = |x: usize, y: usize| p.dump[y * w + x] >= 128;
+        for y in 0..h {
+            for x in 0..w {
+                let edge = inside(x, y)
+                    && (x == 0 || y == 0 || x + 1 == w || y + 1 == h || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1));
+                if edge {
+                    out[y * w + x] = out[y * w + x].max(120);
+                }
+            }
+        }
+    }
     out
 }
 

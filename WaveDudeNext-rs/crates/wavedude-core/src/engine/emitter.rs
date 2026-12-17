@@ -1,7 +1,8 @@
 //! Object-source emitters, as the original engine drives them (`Emitter.cs`, `WaveSimulator.ApplySources`).
 
-use crate::model::{ElementSpec, Project, PulseShape, SourceMode};
+use crate::model::{ElementSpec, Laser, Project, PulseShape, Source, SourceMode};
 use crate::pcg32::{stable_hash, Pcg32};
+use std::collections::HashSet;
 
 /// Steps over which a detached emitter fades out linearly before it stops driving the field.
 pub const DETACH_RAMP: f64 = 30.0;
@@ -35,6 +36,9 @@ pub struct Emitter {
     pub detach_after: i32,
     /// Non-zero start of the xorshift32 generator used for the redraws.
     pub seed: u32,
+    /// Add the drive to the field instead of blending it in. Such a source is transparent to passing waves, which a
+    /// phased array needs to cancel its own backward wave.
+    pub additive: bool,
 }
 
 /// The runtime state of one pulsed emitter with a randomised off-width.
@@ -68,6 +72,7 @@ impl Emitter {
             randomize: 0.0,
             detach_after: -1,
             seed: 1,
+            additive: false,
         }
     }
 
@@ -193,6 +198,10 @@ pub fn emitters_from_project(p: &Project) -> Vec<Emitter> {
         return out;
     }
     for s in p.sources.iter().filter(|s| s.enabled) {
+        if let Some(l) = &s.laser {
+            laser_emitters(p, s, l, &mut out);
+            continue;
+        }
         let mut rng = Pcg32::new(p.seed as u32 as u64, stable_hash(&s.name) as u64 ^ GAP_STREAM);
         for e in s.elements(p.seed) {
             out.push(from_element(s, &e, &mut rng));
@@ -201,7 +210,7 @@ pub fn emitters_from_project(p: &Project) -> Vec<Emitter> {
     out
 }
 
-fn from_element(s: &crate::model::Source, e: &ElementSpec, rng: &mut Pcg32) -> Emitter {
+fn from_element(s: &Source, e: &ElementSpec, rng: &mut Pcg32) -> Emitter {
     let mut seed = rng.next_u32();
     if seed == 0 {
         seed = 1;
@@ -220,5 +229,83 @@ fn from_element(s: &crate::model::Source, e: &ElementSpec, rng: &mut Pcg32) -> E
         randomize: s.array.random_off_width.floor(),
         detach_after: s.detach_after,
         seed,
+        additive: false,
+    }
+}
+
+/// Amplitude of the beam at `t` cells from its axis, for a waist of diameter `width`: a Gaussian, 1 on the axis.
+/// This shapes the beam; see the note in the port about other profiles.
+pub fn beam_profile(t: f64, width: f64) -> f64 {
+    let waist = width / 2.0;
+    (-(t / waist) * (t / waist)).exp()
+}
+
+/// The field on the axis of a collimated beam at amplitude 100 %: about what a point source shows close by, so that
+/// lasers and point sources read at the same brightness.
+pub const LASER_PEAK: f64 = 0.05;
+
+/// Cells per step of a wave in vacuum: the 9-point stencil is slower than the 4th-order one.
+pub fn vacuum_speed(fourth_order: bool) -> f64 {
+    if fourth_order {
+        1.0
+    } else {
+        super::sim::MUR_FACTOR as f64
+    }
+}
+
+/// The emitters of a laser: one row across the beam (two a quarter wave apart when it only fires forwards), each
+/// cell phased by where it really lies after rounding, so that the wavefront stays straight at any angle.
+fn laser_emitters(p: &Project, s: &Source, l: &Laser, out: &mut Vec<Emitter>) {
+    let omega = s.frequency / 255.0 * 0.5 * p.simulation.source_frequency_scale;
+    if omega <= 0.0 {
+        return;
+    }
+    let speed = vacuum_speed(p.simulation.fourth_order_laplacian) / p.scene.refractive_index.max(1.0);
+    let wavelength = std::f64::consts::TAU * speed / omega;
+    let k = std::f64::consts::TAU / wavelength;
+    let (dx, dy) = l.direction();
+    let rows: &[f64] = if l.one_way { &[0.0, 0.25] } else { &[0.0] };
+    let mut used = HashSet::new();
+    let half = l.width.ceil();
+    let first = out.len();
+    for row in rows {
+        let along = row * wavelength;
+        let mut t = -half;
+        while t <= half {
+            let x = (s.x as f64 + dx * along - dy * t).round_ties_even();
+            let y = (s.y as f64 + dy * along + dx * t).round_ties_even();
+            t += 0.5;
+            if x < 0.0 || y < 0.0 || !used.insert((x as usize, y as usize)) {
+                continue;
+            }
+            let (rx, ry) = (x - s.x as f64, y - s.y as f64);
+            let (a, b) = (rx * dx + ry * dy, ry * dx - rx * dy);
+            let lead = if l.focus > 0.0 {
+                k * ((l.focus - a).hypot(b) - l.focus)
+            } else {
+                -k * a
+            };
+            let phase = (s.phase + lead.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+            let mut e = Emitter::continuous(x as usize, y as usize, s.frequency, s.amplitude / 100.0 * beam_profile(b, l.width));
+            e.phase_deg = phase;
+            e.mode = s.mode;
+            e.pulse_shape = s.pulse_shape;
+            e.pulse_width = s.pulse_width.floor();
+            e.off_width = s.off_width.floor();
+            e.off_base = e.off_width;
+            e.detach_after = s.detach_after;
+            e.additive = true;
+            out.push(e);
+        }
+    }
+    // A line of sources of density d, each adding q a step, radiates q·d / (2·c·ω) to each side; the two rows add up
+    // forwards. The density is counted because a slanted line rounds to more cells per length than a straight one.
+    let density = (out.len() - first) as f64 / rows.len() as f64 / (2.0 * half + 1.0);
+    let blend = 1.0 - f64::from(super::sim::SOURCE_OPACITY);
+    // sources are injected once a step, and a sub-stepped scheme turns that into one kick per sub-step
+    let sub = f64::from(super::sim::sub_steps(1.0, p.simulation.fourth_order_laplacian));
+    let scale = LASER_PEAK * l.power * 2.0 * speed * omega / (blend * sub * density * rows.len() as f64);
+    for e in &mut out[first..] {
+        e.amplitude *= scale;
     }
 }

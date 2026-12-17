@@ -29,6 +29,8 @@ pub enum PartKind {
     MetaPrism,
     MetaAxicon,
     FresnelLens,
+    Absorber,
+    KerrRing,
 }
 
 pub const ALL_KINDS: [PartKind; 21] = [
@@ -54,6 +56,9 @@ pub const ALL_KINDS: [PartKind; 21] = [
     PartKind::MetaAxicon,
     PartKind::FresnelLens,
 ];
+
+/// Kinds added by the Rust port, not part of the C# program.
+pub const EXTRA_KINDS: [PartKind; 2] = [PartKind::Absorber, PartKind::KerrRing];
 
 impl PartKind {
     /// XML element name (also the C# class name without "Part").
@@ -81,6 +86,8 @@ impl PartKind {
             MetaPrism => "MetaPrism",
             MetaAxicon => "MetaAxicon",
             FresnelLens => "FresnelLens",
+            Absorber => "Absorber",
+            KerrRing => "KerrRing",
         }
     }
     /// Stem of a new part's name ("Rectangle" gives "Rectangle 1").
@@ -100,11 +107,12 @@ impl PartKind {
             MetaPrism => "Meta prism",
             MetaAxicon => "Meta axicon",
             FresnelLens => "Fresnel lens",
+            KerrRing => "Kerr ring",
             k => k.element(),
         }
     }
     pub fn from_element(s: &str) -> Option<PartKind> {
-        ALL_KINDS.iter().copied().find(|k| k.element() == s)
+        ALL_KINDS.iter().chain(&EXTRA_KINDS).copied().find(|k| k.element() == s)
     }
     pub fn is_gate(self) -> bool {
         matches!(self, PartKind::XorGate | PartKind::AndGate | PartKind::OrGate)
@@ -180,6 +188,7 @@ fn specs() -> &'static Vec<Vec<ParamDef>> {
         use PartKind::*;
         ALL_KINDS
             .iter()
+            .chain(&EXTRA_KINDS)
             .map(|&k| {
                 let mut v: Vec<ParamDef> = Vec::new();
                 match k {
@@ -321,6 +330,26 @@ fn specs() -> &'static Vec<Vec<ParamDef>> {
                             _ => v.push(f("ConeAngle", 10.0, 0.1, 60.0)),
                         }
                         v.extend(coating());
+                    }
+                    Absorber => {
+                        v.push(f("Length", 120.0, 1.0, DIM));
+                        v.push(f("Width", 60.0, 1.0, DIM));
+                        v.push(cat(i("Strength", 128.0, 0.0, 255.0), "Material"));
+                        v.push(cat(f("Ramp", 2.0, 0.5, 6.0), "Material"));
+                    }
+                    KerrRing => {
+                        v.push(f("Radius", 60.0, 5.0, DIM));
+                        v.push(f("CoreWidth", 8.0, 1.0, 500.0));
+                        v.push(f("CladdingThickness", 6.0, 0.0, 500.0));
+                        v.push(f("Gap", 1.0, 0.0, 500.0));
+                        v.push(f("BusLength", 260.0, 0.0, DIM));
+                        v.push(b("DropBus", true));
+                        v.push(cat(f("CoreIndex", 2.0, MIN_INDEX, MAX_INDEX), "Material"));
+                        v.push(cat(f("CladdingIndex", 1.45, MIN_INDEX, MAX_INDEX), "Material"));
+                        v.push(cat(i("Loss", 0.0, 0.0, 64.0), "Material"));
+                        v.push(cat(f("Nonlinearity", 0.05, 0.0, 100.0), "Kerr"));
+                        v.push(cat(f("ResponseTime", 0.0, 0.0, 10000.0), "Kerr"));
+                        v.push(cat(b("NonlinearBus", false), "Kerr"));
                     }
                 }
                 v

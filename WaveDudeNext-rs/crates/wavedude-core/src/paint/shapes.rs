@@ -37,6 +37,10 @@ pub struct Material {
     pub mirror: bool,
     /// Blue-channel absorption level 0..255.
     pub absorb: f64,
+    /// Leave the index underneath as it is (an absorber adds only damping, so there is no step to reflect from).
+    pub keep_index: bool,
+    /// Kerr coefficient and response time in steps (0 and 0 for a linear material).
+    pub kerr: (f64, f64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +56,7 @@ struct Body {
     edge_depth: f64,
     absorb: f64,
     mirror: bool,
+    kerr: (f64, f64),
 }
 
 /// The segments of a fibre's path in a coarse grid, so that a point only looks at the segments within reach of it.
@@ -316,7 +321,7 @@ impl Prepared {
     fn finish(&self, b: Body) -> Material {
         let p = &self.part;
         if b.mirror || (p.has("Mirror") && p.flag("Mirror") && !matches!(p.kind, PartKind::InterferenceFilter)) {
-            return Material { index: 0.0, mirror: true, absorb: 0.0 };
+            return Material { index: 0.0, mirror: true, absorb: 0.0, keep_index: false, kerr: (0.0, 0.0) };
         }
         let mut index = b.index;
         if b.coat && p.has("Coating") {
@@ -340,7 +345,7 @@ impl Prepared {
                 }
             }
         }
-        Material { index, mirror: false, absorb: b.absorb }
+        Material { index, mirror: false, absorb: b.absorb, keep_index: p.kind == PartKind::Absorber, kerr: b.kerr }
     }
 
     fn solid(&self, index: f64, depth: f64, nx: f64) -> Body {
@@ -353,11 +358,11 @@ impl Prepared {
                 absorb = a * t * t;
             }
         }
-        Body { index, depth, nx, coat: true, edge_depth: depth, absorb, mirror: false }
+        Body { index, depth, nx, coat: true, edge_depth: depth, absorb, mirror: false, kerr: (0.0, 0.0) }
     }
 
     fn plain(&self, index: f64, depth: f64, nx: f64) -> Body {
-        Body { index, depth, nx, coat: false, edge_depth: depth, absorb: 0.0, mirror: false }
+        Body { index, depth, nx, coat: false, edge_depth: depth, absorb: 0.0, mirror: false, kerr: (0.0, 0.0) }
     }
 
     fn body(&self, u: f64, v: f64) -> Option<Body> {
@@ -501,7 +506,7 @@ impl Prepared {
                     return None;
                 }
                 let nx = if d > 1e-9 { dx / d } else { 0.0 };
-                Some(Body { index: body_index, depth: r - d, nx, coat: false, edge_depth: r - d, absorb: 0.0, mirror: false })
+                Some(Body { index: body_index, depth: r - d, nx, coat: false, edge_depth: r - d, absorb: 0.0, mirror: false, kerr: (0.0, 0.0) })
             }
             PartKind::FacettedGrating => {
                 let (l, w) = (n("Length"), n("Width"));
@@ -527,7 +532,61 @@ impl Prepared {
                 Some(self.solid(body_index, d, nx))
             }
             PartKind::MetaLens | PartKind::MetaPrism | PartKind::MetaAxicon => self.meta(u, v, body_index),
+            PartKind::Absorber => self.absorber(u, v),
+            PartKind::KerrRing => self.kerr_ring(u, v),
         }
+    }
+
+    /// Damping that grows from nothing at the entrance (-x') to full strength at the far end, fading in at the sides.
+    fn absorber(&self, u: f64, v: f64) -> Option<Body> {
+        let p = &self.part;
+        let (l, w) = (p.num("Length"), p.num("Width"));
+        let (dl, dw) = (l / 2.0 - u.abs(), w / 2.0 - v.abs());
+        if dl < 0.0 || dw < 0.0 {
+            return None;
+        }
+        let along = ((u + l / 2.0) / l).clamp(0.0, 1.0);
+        let side = (dw / 6.0).clamp(0.0, 1.0);
+        let mut b = self.plain(1.0, dl.min(dw), 0.0);
+        b.absorb = p.num("Strength") * along.powf(p.num("Ramp")) * side;
+        Some(b)
+    }
+
+    /// A ring waveguide between one or two straight bus waveguides running along x'.
+    fn kerr_ring(&self, u: f64, v: f64) -> Option<Body> {
+        let p = &self.part;
+        let (radius, core, clad) = (p.num("Radius"), p.num("CoreWidth"), p.num("CladdingThickness"));
+        let (half, outer) = (core / 2.0, core / 2.0 + clad);
+        let half_bus = p.num("BusLength") / 2.0;
+        let offset = radius + core + p.num("Gap");
+        // distance to the centre line of the ring, and of the nearest bus (buses end flat)
+        let ring = (u.hypot(v) - radius).abs();
+        let mut bus = f64::INFINITY;
+        if u.abs() <= half_bus {
+            bus = (v - offset).abs();
+            if p.flag("DropBus") {
+                bus = bus.min((v + offset).abs());
+            }
+        }
+        let d = ring.min(bus);
+        if d > outer {
+            return None;
+        }
+        let in_core = d <= half;
+        let mut edge = (d - half).abs().min(outer - d);
+        if bus < ring {
+            edge = edge.min(half_bus - u.abs());
+        }
+        let index = p.num(if in_core { "CoreIndex" } else { "CladdingIndex" });
+        let mut b = self.plain(index, edge.max(0.0), 0.0);
+        let ring_core = in_core && ring <= half;
+        if ring_core {
+            b.absorb = p.num("Loss");
+        }
+        if ring_core || (in_core && p.flag("NonlinearBus")) {
+            b.kerr = (p.num("Nonlinearity"), p.num("ResponseTime"));
+        }
+        Some(b)
     }
 
     fn lens(&self, u: f64, v: f64, body_index: f64) -> Option<Body> {
@@ -657,7 +716,7 @@ impl Prepared {
             let t = ((best - (ro - ramp)) / ramp).clamp(0.0, 1.0);
             absorb = a * t * t;
         }
-        Some(Body { index: idx, depth: boundary.min(end_depth.max(0.0)), nx: face_nx, coat: !in_core || ct <= 0.0, edge_depth, absorb, mirror: false })
+        Some(Body { index: idx, depth: boundary.min(end_depth.max(0.0)), nx: face_nx, coat: !in_core || ct <= 0.0, edge_depth, absorb, mirror: false, kerr: (0.0, 0.0) })
     }
 
     fn zone_plate(&self, u: f64, v: f64) -> Option<Body> {
@@ -767,6 +826,13 @@ fn extent_of(p: &Part, poly: &[(f64, f64)], path: &[(f64, f64)]) -> f64 {
             ((w * w + h * h).sqrt() + n("Diameter")) / 2.0 + 1.0
         }
         PartKind::MetaLens | PartKind::MetaPrism | PartKind::MetaAxicon => ((n("Length") + 2.0 * n("Height")).powi(2) + n("Width").powi(2)).sqrt() / 2.0 + 2.0,
+        PartKind::Absorber => n("Length").hypot(n("Width")) / 2.0 + 1.0,
+        PartKind::KerrRing => {
+            let offset = n("Radius") + n("CoreWidth") + n("Gap");
+            let y = offset + n("CoreWidth") / 2.0 + n("CladdingThickness");
+            let x = (n("BusLength") / 2.0).max(n("Radius") + n("CoreWidth") / 2.0 + n("CladdingThickness"));
+            x.hypot(y) + 1.0
+        }
     };
     r + 2.0
 }

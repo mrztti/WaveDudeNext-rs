@@ -43,6 +43,50 @@ pub fn sub_steps(max_c2: f32, fourth_order: bool) -> u32 {
     (n as u32).max(1)
 }
 
+/// How much of a cell's index change survives a sub-step, for a response time in steps (0 = instantaneous).
+pub fn kerr_retention(response_time: f32, sub: u32) -> f32 {
+    if response_time > 0.0 {
+        (-1.0 / (response_time as f64 * sub as f64)).exp() as f32
+    } else {
+        0.0
+    }
+}
+
+/// The relative index change of a Kerr cell after a sub-step: it relaxes towards chi·u² (the kernel does the same).
+pub fn kerr_response(shift: f32, chi: f32, u: f32, retention: f32) -> f32 {
+    shift * retention + chi * u * u * (1.0 - retention)
+}
+
+/// Newton steps of `kerr_solve`; started from the last field it converges to float precision in fewer.
+const KERR_ITERATIONS: usize = 4;
+
+/// The field u whose displacement (1 + shift(u))² u is `displacement`, shift(u) being `kerr_response` of u. The
+/// function rises monotonically in u, so Newton from the previous field finds the one root.
+pub fn kerr_solve(displacement: f32, shift: f32, chi: f32, retention: f32, guess: f32) -> f32 {
+    let (base, gain) = (1.0 + shift * retention, chi * (1.0 - retention));
+    let mut u = guess;
+    for _ in 0..KERR_ITERATIONS {
+        let n = base + gain * u * u;
+        u -= (n * n * u - displacement) / (n * (n + 4.0 * gain * u * u));
+    }
+    u
+}
+
+/// The stencil at cell `i`: 4th-order where it fits, else 9-point.
+#[inline(always)]
+fn laplacian(u: &[f32], i: usize, stride: usize, fourth: bool) -> f32 {
+    let c = u[i];
+    if fourth {
+        FOURTH_FAR * (u[i - 2] + u[i + 2] + u[i - 2 * stride] + u[i + 2 * stride])
+            + FOURTH_NEAR * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
+            + FOURTH_CENTRE * c
+    } else {
+        KERNEL_CORNER * (u[i - stride - 1] + u[i - stride + 1] + u[i + stride - 1] + u[i + stride + 1])
+            + KERNEL_EDGE * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
+            - c
+    }
+}
+
 /// The lowest source level in use (image levels first, then emitters), or the nominal level.
 pub fn lowest_source_level(levels_used: &[bool; 256], emitters: &[Emitter]) -> f64 {
     let mut min_level = 0.0;
@@ -106,6 +150,9 @@ pub struct WaveSimulator {
     s2: Vec<f32>,
     d_sub: Vec<f32>,
     mult: f32,
+    /// Nonlinear scenes only: each cell's relative index change (now and one sub-step ago) and its retention.
+    index_shift: Vec<[f32; 2]>,
+    retention: Vec<f32>,
     alpha: f32,
     levels_used: [bool; 256],
     step_no: u64,
@@ -125,6 +172,8 @@ impl WaveSimulator {
         for s in scene.image_sources() {
             levels_used[s.level as usize] = true;
         }
+        let retention: Vec<f32> = scene.kerr.iter().map(|k| kerr_retention(k[1], sub)).collect();
+        let index_shift = vec![[0.0; 2]; retention.len()];
         let mut sim = WaveSimulator {
             scene,
             opts,
@@ -137,6 +186,8 @@ impl WaveSimulator {
             s2: vec![0.0; n],
             d_sub,
             mult,
+            index_shift,
+            retention,
             alpha: 0.0,
             levels_used,
             step_no: 0,
@@ -180,6 +231,7 @@ impl WaveSimulator {
         self.p.fill(0.0);
         self.s1.fill(0.0);
         self.s2.fill(0.0);
+        self.index_shift.fill([0.0; 2]);
         self.states = self.emitters.iter().map(|e| e.initial_state()).collect();
         self.step_no = 0;
     }
@@ -255,12 +307,16 @@ impl WaveSimulator {
         for (e, st) in self.emitters.iter().zip(self.states.iter_mut()) {
             if let Some(v) = e.drive(st, t, scale) {
                 let i = self.scene.index(e.x as i32, e.y as i32);
-                self.u[i] = self.u[i] * SOURCE_OPACITY + v * blend;
+                let keep = if e.additive { 1.0 } else { SOURCE_OPACITY };
+                self.u[i] = self.u[i] * keep + v * blend;
             }
         }
     }
 
     fn advance(&mut self, last: bool) {
+        if !self.retention.is_empty() {
+            return self.advance_kerr(last);
+        }
         let stride = self.scene.stride;
         let rows = self.scene.rows;
         let gw = stride - 2;
@@ -283,16 +339,62 @@ impl WaveSimulator {
                 for x in 1..=gw {
                     let i = base + x;
                     let c = u[i];
-                    let lap = if row_allows4 && x >= 2 && x + 3 <= stride {
-                        FOURTH_FAR * (u[i - 2] + u[i + 2] + u[i - 2 * stride] + u[i + 2 * stride])
-                            + FOURTH_NEAR * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
-                            + FOURTH_CENTRE * c
-                    } else {
-                        KERNEL_CORNER * (u[i - stride - 1] + u[i - stride + 1] + u[i + stride - 1] + u[i + stride + 1])
-                            + KERNEL_EDGE * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
-                            - c
-                    };
+                    let lap = laplacian(u, i, stride, row_allows4 && x >= 2 && x + 3 <= stride);
                     let next = c + (c - prow[x]) * d[i] + lap * c2[i] * mult;
+                    prow[x] = next;
+                    if last && track {
+                        let a = s1row[x] * alpha + next * next * beta;
+                        s1row[x] = a;
+                        s2row[x] = s2row[x] * alpha + a * beta;
+                    }
+                }
+            });
+        if self.scene.edges == EdgeMode::Open {
+            self.absorb_ring(gw, gh);
+        }
+        std::mem::swap(&mut self.u, &mut self.p);
+    }
+
+    /// `advance` for a nonlinear scene. A Kerr cell has the index n0 (1 + shift), so the leapfrog runs on the
+    /// displacement D = (1 + shift)² u and the field is solved back from it; that form conserves energy, which
+    /// merely varying c² with the field does not. With no shift it is the linear update.
+    fn advance_kerr(&mut self, last: bool) {
+        let stride = self.scene.stride;
+        let rows = self.scene.rows;
+        let gw = stride - 2;
+        let gh = rows - 2;
+        let fourth = self.opts.fourth_order;
+        let (u, d, c2, mult) = (&self.u, &self.d_sub, &self.scene.c2, self.mult);
+        let (kerr, retention) = (&self.scene.kerr, &self.retention);
+        let alpha = self.alpha;
+        let beta = 1.0 - alpha;
+        let track = self.track;
+        self.p
+            .par_chunks_mut(stride)
+            .zip(self.s1.par_chunks_mut(stride))
+            .zip(self.s2.par_chunks_mut(stride))
+            .zip(self.index_shift.par_chunks_mut(stride))
+            .enumerate()
+            .skip(1)
+            .take(gh)
+            .for_each(|(y, (((prow, s1row), s2row), shifts))| {
+                let base = y * stride;
+                let row_allows4 = fourth && y >= 2 && y + 3 <= rows;
+                for x in 1..=gw {
+                    let i = base + x;
+                    let c = u[i];
+                    let lap = laplacian(u, i, stride, row_allows4 && x >= 2 && x + 3 <= stride);
+                    let chi = kerr[i][0];
+                    let next = if chi > 0.0 {
+                        let [now, before] = shifts[x];
+                        let (held, held_before) = ((1.0 + now) * (1.0 + now) * c, (1.0 + before) * (1.0 + before) * prow[x]);
+                        let displacement = held + (held - held_before) * d[i] + lap * c2[i] * mult;
+                        let next = kerr_solve(displacement, now, chi, retention[i], c);
+                        shifts[x] = [kerr_response(now, chi, next, retention[i]), now];
+                        next
+                    } else {
+                        c + (c - prow[x]) * d[i] + lap * c2[i] * mult
+                    };
                     prow[x] = next;
                     if last && track {
                         let a = s1row[x] * alpha + next * next * beta;

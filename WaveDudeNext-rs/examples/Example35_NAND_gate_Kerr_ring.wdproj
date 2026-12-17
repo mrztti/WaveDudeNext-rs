@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Version="4" Seed="486929839">
+  <Description>NAND gate from a Kerr ring resonator, with single-mode guides. The probe light (lower left) is on resonance and leaves through the upper left guide (graph). Inputs A and B (right) are combined by a coupler and pump the ring: only when both are on is the ring detuned far enough for the output to go dark. Tick or untick the inputs, run, and read the graph at the end of the run.</Description>
+  <Scene Width="1100" Height="420" DampingEdge="-48" RefractiveIndex="1.45" />
+  <Simulation Steps="14000" VisualizeEvery="20" />
+  <Display>
+    <Field ColorScheme="Default field" BlackLevel="-0.05" />
+    <Intensity ColorScheme="Default intensity" />
+    <Video />
+  </Display>
+  <Source Name="Probe light" X="225" Y="247" Frequency="106">
+    <Laser Width="10" />
+  </Source>
+  <Source Name="Input A" X="960" Y="347" Frequency="105.85">
+    <Laser Angle="180" Width="10" Power="3" />
+  </Source>
+  <Source Name="Input B" X="960" Y="247" Frequency="105.85" Phase="-90">
+    <Laser Angle="180" Width="10" Power="3" />
+  </Source>
+  <KerrRing Name="Kerr ring 1" X="400" Y="180" CoreWidth="5" CladdingThickness="0" Gap="2" BusLength="400" Nonlinearity="0.06" ResponseTime="100" />
+  <Fiber Name="Probe feed" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="80" Y="247" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="201" Y="247" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Fiber Name="Output guide" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="80" Y="113" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="201" Y="113" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Absorber Name="Absorber 1" X="122" Y="247" Angle="180" Width="34" />
+  <Absorber Name="Absorber 2" X="122" Y="113" Angle="180" Width="34" />
+  <Absorber Name="Absorber 3" X="558" Y="113" Width="34" />
+  <Fiber Name="Combiner B" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="599" Y="247" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="700" Y="247" InX="0" InY="0" OutX="50" OutY="0" />
+    <Node X="800" Y="293" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+    <Node X="825" Y="293" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+    <Node X="925" Y="247" InX="-50" InY="0" OutX="0" OutY="0" />
+    <Node X="1075" Y="247" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Fiber Name="Combiner A" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="599" Y="347" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="700" Y="347" InX="0" InY="0" OutX="50" OutY="0" />
+    <Node X="800" Y="301" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+    <Node X="825" Y="301" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+    <Node X="925" Y="347" InX="-50" InY="0" OutX="0" OutY="0" />
+    <Node X="1075" Y="347" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Absorber Name="Absorber 4" X="641" Y="347" Angle="180" Width="34" />
+  <Absorber Name="Absorber 5" X="1033" Y="247" Width="34" />
+  <Absorber Name="Absorber 6" X="1033" Y="347" Width="34" />
+  <Probe Name="Output" Layer="Intensity" AX="215" AY="113" BoxX="560" BoxY="10" AutoScaleY="false" YMin="0" YMax="0.0015" />
+</Project>

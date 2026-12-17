@@ -240,6 +240,18 @@ pub const SOURCE: Icon = outline(
     "Source",
     "M3.5,7.5 A4,4 0 1 1 11.5,7.5 A4,4 0 1 1 3.5,7.5 M7.5,0 V2 M7.5,13 V15 M0,7.5 H2 M13,7.5 H15",
 );
+pub const LASER: Icon = outline(
+    "Laser",
+    "M0.5,5.5 H6.5 V9.5 H0.5 Z M6.5,7.5 H15 M12,4.5 L15,7.5 L12,10.5",
+);
+pub const ABSORBER: Icon = outline(
+    "Absorber",
+    "M2.5,3.5 H13.5 V11.5 H2.5 Z M6,11.5 L9,3.5 M9,11.5 L12,3.5 M12,11.5 L13.5,7.5",
+);
+pub const KERR_RING: Icon = outline(
+    "KerrRing",
+    "M3.5,7 A4,4 0 1 0 11.5,7 A4,4 0 1 0 3.5,7 M0,13.5 H15",
+);
 pub const PROBE: Icon = outline(
     "Probe",
     "M4.5,4.5 H10.5 V10.5 H4.5 Z M7.5,0 V2 M7.5,13 V15 M0,7.5 H2 M13,7.5 H15",
@@ -397,6 +409,8 @@ pub fn for_part(kind: PartKind) -> Icon {
         MetaPrism => META_PRISM,
         MetaAxicon => META_AXICON,
         FresnelLens => FRESNEL_LENS,
+        Absorber => ABSORBER,
+        KerrRing => KERR_RING,
     }
 }
 

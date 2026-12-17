@@ -77,6 +77,11 @@ fn damp_at(i: u32) -> f32 {
     return tabs[P.d_off + ((didx[i >> 1u] >> ((i & 1u) * 16u)) & 65535u)];
 }
 
+// Chi and retention per sub-step of each cell, and its relative index change now and one sub-step ago
+// (nonlinear scenes only).
+@group(1) @binding(0) var<storage, read> kerr: array<vec2<f32>>;
+@group(1) @binding(1) var<storage, read_write> index_shift: array<vec2<f32>>;
+
 // One sub-step of the leapfrog, in place into p; on the last sub-step the intensity averages are updated.
 @compute @workgroup_size(32, 8)
 fn wave_step(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -85,20 +90,58 @@ fn wave_step(@builtin(global_invocation_id) g: vec3<u32>) {
     if (x > P.gw || y > P.gh) {
         return;
     }
+    let i = y * P.stride + x;
+    let c = u[i];
+    store(i, c + (c - p[i]) * damp_at(i) + laplacian(x, y) * c2_at(i) * P.mult);
+}
+
+// The same step where the index is n0 (1 + shift): the leapfrog runs on the displacement (1 + shift)² u and
+// the field is solved back from it by Newton's method (see `kerr_solve` on the host).
+@compute @workgroup_size(32, 8)
+fn wave_step_kerr(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x + 1u;
+    let y = g.y + 1u;
+    if (x > P.gw || y > P.gh) {
+        return;
+    }
+    let i = y * P.stride + x;
+    let c = u[i];
+    let lap = laplacian(x, y) * c2_at(i) * P.mult;
+    let k = kerr[i];
+    if (k.x <= 0.0) {
+        store(i, c + (c - p[i]) * damp_at(i) + lap);
+        return;
+    }
+    let shift = index_shift[i];
+    let held = (1.0 + shift.x) * (1.0 + shift.x) * c;
+    let held_before = (1.0 + shift.y) * (1.0 + shift.y) * p[i];
+    let displacement = held + (held - held_before) * damp_at(i) + lap;
+    let base = 1.0 + shift.x * k.y;
+    let gain = k.x * (1.0 - k.y);
+    var next = c;
+    for (var it = 0; it < 4; it++) {
+        let n = base + gain * next * next;
+        next -= (n * n * next - displacement) / (n * (n + 4.0 * gain * next * next));
+    }
+    index_shift[i] = vec2<f32>(shift.x * k.y + k.x * next * next * (1.0 - k.y), shift.x);
+    store(i, next);
+}
+
+fn laplacian(x: u32, y: u32) -> f32 {
     let s = P.stride;
     let i = y * s + x;
     let c = u[i];
-    var lap: f32;
     if (FOURTH && y >= 2u && y + 3u <= P.rows && x >= 2u && x + 3u <= s) {
-        lap = FAR * (u[i - 2u] + u[i + 2u] + u[i - 2u * s] + u[i + 2u * s])
+        return FAR * (u[i - 2u] + u[i + 2u] + u[i - 2u * s] + u[i + 2u * s])
             + NEAR * (u[i - 1u] + u[i + 1u] + u[i - s] + u[i + s])
             + CENTRE * c;
-    } else {
-        lap = CORNER * (u[i - s - 1u] + u[i - s + 1u] + u[i + s - 1u] + u[i + s + 1u])
+    }
+    return CORNER * (u[i - s - 1u] + u[i - s + 1u] + u[i + s - 1u] + u[i + s + 1u])
             + EDGE * (u[i - 1u] + u[i + 1u] + u[i - s] + u[i + s])
             - c;
-    }
-    let next = c + (c - p[i]) * damp_at(i) + lap * c2_at(i) * P.mult;
+}
+
+fn store(i: u32, next: f32) {
     p[i] = next;
     if (LAST && TRACK) {
         let a = s1[i] * P.alpha + next * next * P.beta;
@@ -149,9 +192,10 @@ fn apply_sources(@builtin(global_invocation_id) g: vec3<u32>) {
     let cell = src_cells[t];
     var v = u[cell];
     for (var e = src_starts[t]; e < src_starts[t + 1u]; e++) {
-        let d = drives[src_entries[e]];
+        let entry = src_entries[e];
+        let d = drives[entry & 0x7FFFFFFFu];
         if (d < SKIP) {
-            v = v * P.opacity + d * P.blend;
+            v = v * select(P.opacity, 1.0, (entry & 0x80000000u) != 0u) + d * P.blend;
         }
     }
     u[cell] = v;

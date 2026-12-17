@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Version="4" Seed="313427613">
+  <Description>OR gate from two coupled single-mode fibres. Tick or untick Input A and Input B, then run. The output is the lower fibre on the right (graph): dark with both inputs off, lit with either or both on. Input B is set to -90 degrees so that the two add up in the output.</Description>
+  <Scene Width="515" Height="300" DampingEdge="-48" RefractiveIndex="1.45" />
+  <Simulation Steps="5000" VisualizeEvery="4" />
+  <Display>
+    <Field ColorScheme="Default field" BlackLevel="-0.05" />
+    <Intensity ColorScheme="Default intensity" />
+    <Video />
+  </Display>
+  <Source Name="Input A" X="135" Y="100" Frequency="104.65">
+    <Laser Width="10" />
+  </Source>
+  <Source Name="Input B" X="135" Y="200" Frequency="104.65" Phase="-90">
+    <Laser Width="10" />
+  </Source>
+  <Fiber Name="Guide A" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="20" Y="100" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="170" Y="100" InX="0" InY="0" OutX="50" OutY="0" />
+    <Node X="270" Y="146" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+    <Node X="295" Y="146" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+    <Node X="395" Y="100" InX="-50" InY="0" OutX="0" OutY="0" />
+    <Node X="495" Y="100" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Fiber Name="Guide B" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+    <Node X="20" Y="200" InX="0" InY="0" OutX="0" OutY="0" />
+    <Node X="170" Y="200" InX="0" InY="0" OutX="50" OutY="0" />
+    <Node X="270" Y="154" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+    <Node X="295" Y="154" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+    <Node X="395" Y="200" InX="-50" InY="0" OutX="0" OutY="0" />
+    <Node X="495" Y="200" InX="0" InY="0" OutX="0" OutY="0" />
+  </Fiber>
+  <Absorber Name="Absorber 1" X="62" Y="100" Angle="180" Width="34" />
+  <Absorber Name="Absorber 2" X="62" Y="200" Angle="180" Width="34" />
+  <Absorber Name="Absorber 3" X="453" Y="100" Width="34" />
+  <Absorber Name="Absorber 4" X="453" Y="200" Width="34" />
+  <Probe Name="Output" Layer="Intensity" AX="410" AY="200" BoxX="200" BoxY="225" AutoScaleY="false" YMin="0" YMax="0.0022" />
+</Project>

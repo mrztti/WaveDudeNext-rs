@@ -67,6 +67,42 @@ impl SourceArray {
     }
 }
 
+/// A directional beam: a line of phased emitters with a Gaussian profile. A Rust addition (not in the C# program).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Laser {
+    /// Beam direction in degrees, clockwise on the screen from pointing right.
+    pub angle: f64,
+    /// Waist diameter of the Gaussian profile, in cells.
+    pub width: f64,
+    /// Distance to the focus in cells (0 = collimated).
+    pub focus: f64,
+    /// Emit forwards only (a second row a quarter wave ahead cancels the backward wave).
+    pub one_way: bool,
+    /// Multiplies the source amplitude; above 1 drives nonlinear materials harder than amplitude 100 % can.
+    pub power: f64,
+}
+
+impl Default for Laser {
+    fn default() -> Self {
+        Laser { angle: 0.0, width: 48.0, focus: 0.0, one_way: true, power: 1.0 }
+    }
+}
+
+impl Laser {
+    pub fn normalize(&mut self) {
+        self.angle = part::normalize_angle(self.angle);
+        self.width = self.width.clamp(1.0, 2000.0);
+        self.focus = self.focus.clamp(0.0, 100000.0);
+        self.power = self.power.clamp(0.0, 100.0);
+    }
+
+    /// Unit vector of the beam on the canvas.
+    pub fn direction(&self) -> (f64, f64) {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        (cos, sin)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
     pub name: String,
@@ -84,6 +120,8 @@ pub struct Source {
     pub off_width: f64,
     pub detach_after: i32,
     pub array: SourceArray,
+    /// Present for a laser; the source array is then unused.
+    pub laser: Option<Laser>,
 }
 
 impl Source {
@@ -103,6 +141,7 @@ impl Source {
             off_width: 10.0,
             detach_after: -1,
             array: SourceArray::default(),
+            laser: None,
         }
     }
 
@@ -116,6 +155,9 @@ impl Source {
         self.off_width = self.off_width.max(1.0);
         self.detach_after = self.detach_after.max(-1);
         self.array.normalize();
+        if let Some(l) = &mut self.laser {
+            l.normalize();
+        }
     }
 
     pub fn to_xml(&self) -> Node {
@@ -153,6 +195,16 @@ impl Source {
             put_f(&mut c, "RandomPosition", a.random_position, 0.0);
             n.children.push(c);
         }
+        if let Some(l) = &self.laser {
+            let dl = Laser::default();
+            let mut c = Node::new("Laser");
+            put_f(&mut c, "Angle", l.angle, dl.angle);
+            put_f(&mut c, "Width", l.width, dl.width);
+            put_f(&mut c, "Focus", l.focus, dl.focus);
+            put_b(&mut c, "OneWay", l.one_way, dl.one_way);
+            put_f(&mut c, "Power", l.power, dl.power);
+            n.children.push(c);
+        }
         n
     }
 
@@ -183,6 +235,16 @@ impl Source {
                 random_off_width: get_f(a, "RandomOffWidth", 0.0),
                 random_position: get_f(a, "RandomPosition", 0.0),
             };
+        }
+        if let Some(c) = n.child("Laser") {
+            let d = Laser::default();
+            s.laser = Some(Laser {
+                angle: get_f(c, "Angle", d.angle),
+                width: get_f(c, "Width", d.width),
+                focus: get_f(c, "Focus", d.focus),
+                one_way: get_b(c, "OneWay", d.one_way),
+                power: get_f(c, "Power", d.power),
+            });
         }
         s.normalize();
         s

@@ -51,12 +51,15 @@ struct Cap {
 /// What the context caches per stencil and tracking choice.
 pub(crate) struct Kernels {
     pub bgl: wgpu::BindGroupLayout,
+    pub kerr_bgl: wgpu::BindGroupLayout,
     pub pipes: Arc<Pipelines>,
 }
 
 pub(crate) struct Pipelines {
     step_mid: wgpu::ComputePipeline,
     step_last: wgpu::ComputePipeline,
+    kerr_mid: wgpu::ComputePipeline,
+    kerr_last: wgpu::ComputePipeline,
     edges: wgpu::ComputePipeline,
     sources: wgpu::ComputePipeline,
     probe: wgpu::ComputePipeline,
@@ -97,6 +100,8 @@ pub struct GpuEngine {
     hist_slots: usize,
     n_probe: usize,
     bgs: [wgpu::BindGroup; 2],
+    /// Present for a nonlinear scene: its buffers' bind group and the index changes to clear on reset.
+    kerr: Option<(wgpu::BindGroup, wgpu::Buffer)>,
     // host state
     driver: SourceDriver,
     n_cells: u32,
@@ -235,6 +240,20 @@ impl GpuEngine {
 
         let kernels = ctx.kernels(opts.fourth_order, track, Self::build_kernels);
         let (bgl, pipes) = (kernels.bgl.clone(), kernels.pipes.clone());
+        let kerr = (!scene.kerr.is_empty()).then(|| {
+            let params: Vec<[f32; 2]> = scene.kerr.iter().map(|k| [k[0], kerr_retention(k[1], sub)]).collect();
+            let params = init(device, "kerr", bytemuck::cast_slice(&params));
+            let shift = storage(device, "index_shift", 2 * n);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("kerr"),
+                layout: &kernels.kerr_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: whole(&params) },
+                    wgpu::BindGroupEntry { binding: 1, resource: whole(&shift) },
+                ],
+            });
+            (group, shift)
+        });
         let buffers_static = vec![c2_buf, d_buf, tab_buf, cells_buf, starts_buf, entries_buf];
 
         let mut e = GpuEngine {
@@ -270,6 +289,7 @@ impl GpuEngine {
             hist_slots: 1,
             n_probe: 0,
             bgs: [Self::dummy_bg(device), Self::dummy_bg(device)],
+            kerr,
             driver,
             n_cells: table.cells.len() as u32,
             cur: 0,
@@ -321,11 +341,15 @@ impl GpuEngine {
                 layout_entry(15, un, false),
             ],
         });
-        let pipes = Arc::new(Self::pipelines(device, &bgl, fourth, track));
-        Kernels { bgl, pipes }
+        let kerr_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("kerr"),
+            entries: &[layout_entry(0, ro, false), layout_entry(1, rw, false)],
+        });
+        let pipes = Arc::new(Self::pipelines(device, &bgl, &kerr_bgl, fourth, track));
+        Kernels { bgl, kerr_bgl, pipes }
     }
 
-    fn pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, fourth: bool, track: bool) -> Pipelines {
+    fn pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, kerr_bgl: &wgpu::BindGroupLayout, fourth: bool, track: bool) -> Pipelines {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("kernels"),
             source: wgpu::ShaderSource::Wgsl(include_str!("kernels.wgsl").into()),
@@ -333,6 +357,11 @@ impl GpuEngine {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("wave"),
             bind_group_layouts: &[Some(bgl)],
+            immediate_size: 0,
+        });
+        let kerr_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("wave_kerr"),
+            bind_group_layouts: &[Some(bgl), Some(kerr_bgl)],
             immediate_size: 0,
         });
         let b = |v: bool| if v { 1.0 } else { 0.0 };
@@ -350,7 +379,7 @@ impl GpuEngine {
             ];
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&layout),
+                layout: Some(if entry.ends_with("_kerr") { &kerr_layout } else { &layout }),
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
@@ -360,6 +389,8 @@ impl GpuEngine {
         Pipelines {
             step_mid: make("wave_step", false),
             step_last: make("wave_step", true),
+            kerr_mid: make("wave_step_kerr", false),
+            kerr_last: make("wave_step_kerr", true),
             edges: make("open_edges", false),
             sources: make("apply_sources", false),
             probe: make("probe_sample", false),
@@ -420,7 +451,14 @@ impl GpuEngine {
                     pass.dispatch_workgroups((self.n_cells + 63) / 64, 1, 1);
                 }
                 for s in 1..=self.sub {
-                    pass.set_pipeline(if s == self.sub { &self.pipes.step_last } else { &self.pipes.step_mid });
+                    let last = s == self.sub;
+                    match &self.kerr {
+                        Some((group, _)) => {
+                            pass.set_pipeline(if last { &self.pipes.kerr_last } else { &self.pipes.kerr_mid });
+                            pass.set_bind_group(1, group, &[]);
+                        }
+                        None => pass.set_pipeline(if last { &self.pipes.step_last } else { &self.pipes.step_mid }),
+                    }
                     pass.set_bind_group(0, &self.bgs[self.cur], &offs);
                     pass.dispatch_workgroups(gx, gy, 1);
                     if self.open {
@@ -490,6 +528,9 @@ impl GpuEngine {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("reset") });
         for b in [&self.fields[0], &self.fields[1], &self.s1, &self.s2] {
             enc.clear_buffer(b, 0, None);
+        }
+        if let Some((_, shift)) = &self.kerr {
+            enc.clear_buffer(shift, 0, None);
         }
         self.ctx.queue.submit([enc.finish()]);
         self.driver.reset();
