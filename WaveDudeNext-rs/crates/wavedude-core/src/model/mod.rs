@@ -1,11 +1,13 @@
 //! The project model: scene, simulation, display, sources, optical parts, probes.
 
+pub mod group;
 pub mod part;
 pub mod probe;
 pub mod project;
 pub mod settings;
 pub mod source;
 
+pub use group::*;
 pub use part::*;
 pub use probe::*;
 pub use project::*;

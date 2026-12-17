@@ -72,3 +72,48 @@ impl ColorLut {
         });
     }
 }
+
+/// Rounds a float to the nearest half-precision value (ties to even), returned as a float: what a 16-bit frame
+/// stores, which the 8-bit index is computed from. Bit-level, as the original's capture kernel does it.
+pub fn round_to_half(f: f32) -> f32 {
+    let u = f.to_bits();
+    let sign = u & 0x8000_0000;
+    let a = u & 0x7FFF_FFFF;
+    if a >= 0x7F80_0000 {
+        return f; // inf or nan
+    }
+    if a >= 0x477F_F000 {
+        return f32::from_bits(sign | 0x7F80_0000); // 65520 and up round to infinity
+    }
+    if a < 0x3880_0000 {
+        // below 2^-14: a subnormal half, a multiple of 2^-24
+        let q = (f32::from_bits(a) * 16777216.0).round_ties_even() * 5.960_464_5e-8;
+        return f32::from_bits(sign | q.to_bits());
+    }
+    let rest = a & 0x1FFF;
+    let mut kept = a & !0x1FFF;
+    if rest > 0x1000 || (rest == 0x1000 && (kept & 0x2000) != 0) {
+        kept += 0x2000;
+    }
+    f32::from_bits(sign | kept)
+}
+
+/// The palette index of a field sample in an 8-bit frame: the half a 16-bit frame stores, scaled, in single precision.
+pub fn field_index_frame(v: f32, brightness: f32) -> u8 {
+    let scaled = round_to_half(v) * brightness;
+    if scaled.is_nan() {
+        return 127;
+    }
+    (scaled.clamp(-1.0, 1.0) * 127.0 + 127.0) as i32 as u8
+}
+
+/// The palette index of an intensity sample (block mean of the blended, scaled intensity) in an 8-bit frame:
+/// rooted, rounded to a half, then scaled.
+pub fn intensity_index_frame(mean: f32, brightness: f32) -> u8 {
+    let root = round_to_half(mean.sqrt());
+    if root > 0.0 {
+        ((root * brightness).min(1.0) * 254.0) as i32 as u8
+    } else {
+        0
+    }
+}

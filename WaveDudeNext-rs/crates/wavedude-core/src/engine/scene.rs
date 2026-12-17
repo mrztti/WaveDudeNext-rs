@@ -68,49 +68,67 @@ pub struct SceneData {
 }
 
 impl SceneData {
+    /// Builds the padded maps exactly as `SceneData.FromBgra` + `WithRim` do: c² and damping from the canvas pixels
+    /// in double precision then rounded to floats, the rim (or border) rings overwriting the damping, a ring of
+    /// zeros around the grid.
     pub fn new(p: &ScenePixels, s: &SceneSettings) -> SceneData {
         let (w, h) = (p.width, p.height);
-        let rim = s.rim.max(0) as usize;
+        let rim = (-(s.damping_edge)).max(0) as usize;
         let gw = w + 2 * rim;
         let gh = h + 2 * rim;
         let stride = gw + 2;
         let rows = gh + 2;
-        let mut c2 = vec![1.0f32; stride * rows];
-        let mut damp = vec![1.0f32; stride * rows];
-        let band = if s.damping_edge > 0 { s.damping_edge as f32 } else { 0.0 };
-        let mut max_c2 = 0.0f32;
+        // canvas maps
+        let mut cc = vec![0f32; w * h];
+        let mut cd = vec![0f32; w * h];
         let mut image_sources = Vec::new();
-        for py in 0..rows {
-            for px in 0..stride {
-                let ux = px as i64 - 1 - rim as i64;
-                let uy = py as i64 - 1 - rim as i64;
-                let cx = ux.clamp(0, w as i64 - 1) as usize;
-                let cy = uy.clamp(0, h as i64 - 1) as usize;
-                let [b, g, r, _a] = p.get_bgra(cx, cy);
-                let n = if r == 0 { MIRROR_INDEX } else { r as f32 / 100.0 };
-                let cc = 1.0 / (n * n);
-                let mut d = 1.0 - b as f32 / 255.0;
-                let dx = (-ux).max(ux - (w as i64 - 1)).max(0);
-                let dy = (-uy).max(uy - (h as i64 - 1)).max(0);
-                let depth = dx.max(dy);
-                if depth > 0 && rim > 0 {
-                    let into = (depth as f32 / rim as f32).min(1.0);
-                    d *= 1.0 - 0.5 * into * into;
-                } else if band > 0.0 && depth == 0 {
-                    let edge = ux.min(w as i64 - 1 - ux).min(uy).min(h as i64 - 1 - uy) as f32;
-                    if edge < band {
-                        d *= (edge.max(0.0) / band).sqrt();
-                    }
+        for y in 0..h {
+            for x in 0..w {
+                let [b, g, r, _a] = p.get_bgra(x, y);
+                let n = if r == 0 { MIRROR_INDEX as f64 } else { (r as f64 / 100.0).clamp(1.0, 10.0) };
+                let speed = 1.0 / n;
+                cc[y * w + x] = (speed * speed) as f32;
+                cd[y * w + x] = (1.0 - b as f64 / 255.0) as f32;
+                if g > 0 {
+                    image_sources.push(ImageSource { x, y, level: g });
                 }
-                let i = py * stride + px;
-                c2[i] = cc;
-                damp[i] = d;
-                if px >= 1 && px <= gw && py >= 1 && py <= gh && cc > max_c2 {
-                    max_c2 = cc;
-                }
-                if g > 0 && depth == 0 && ux >= 0 && uy >= 0 && (ux as usize) < w && (uy as usize) < h {
-                    image_sources.push(ImageSource { x: ux as usize, y: uy as usize, level: g });
-                }
+            }
+        }
+        // the grid (canvas grown by the rim, edge values repeated)
+        let mut gc = vec![0f32; gw * gh];
+        let mut gd = vec![0f32; gw * gh];
+        for gy in 0..gh {
+            let y = (gy as i64 - rim as i64).clamp(0, h as i64 - 1) as usize;
+            for gx in 0..gw {
+                let x = (gx as i64 - rim as i64).clamp(0, w as i64 - 1) as usize;
+                gc[gy * gw + gx] = cc[y * w + x];
+                gd[gy * gw + gx] = cd[y * w + x];
+            }
+        }
+        if rim > 0 {
+            for i in 0..rim {
+                let into = (rim - i) as f64 / rim as f64;
+                let f = (1.0 - 0.5 * into * into) as f32;
+                ring(&mut gd, gw, gh, i, f);
+            }
+        } else {
+            let border = (s.damping_edge.max(0) as usize).min(w.min(h) / 2);
+            for i in 0..border {
+                ring(&mut gd, gw, gh, i, (i as f64 / border as f64).sqrt() as f32);
+            }
+        }
+        // padded layout with a zero ring
+        let mut c2 = vec![0f32; stride * rows];
+        let mut damp = vec![0f32; stride * rows];
+        let mut max_c2 = 0f32;
+        for y in 0..gh {
+            let a = (y + 1) * stride + 1;
+            c2[a..a + gw].copy_from_slice(&gc[y * gw..(y + 1) * gw]);
+            damp[a..a + gw].copy_from_slice(&gd[y * gw..(y + 1) * gw]);
+        }
+        for &v in &c2 {
+            if v > max_c2 {
+                max_c2 = v;
             }
         }
         SceneData { width: w, height: h, rim, stride, rows, edges: s.edges, c2, damp, max_c2, image_sources, image_scale: 1.0 }
@@ -139,5 +157,17 @@ impl SceneData {
     }
     pub fn damping_at(&self, x: i32, y: i32) -> f32 {
         self.damp[self.index(x, y)]
+    }
+}
+
+/// Sets every cell of ring `i` (counted from the grid's outer edge) to `f`.
+fn ring(d: &mut [f32], w: usize, h: usize, i: usize, f: f32) {
+    for x in i..w - i {
+        d[i * w + x] = f;
+        d[(h - 1 - i) * w + x] = f;
+    }
+    for y in i..h - i {
+        d[y * w + i] = f;
+        d[y * w + w - 1 - i] = f;
     }
 }

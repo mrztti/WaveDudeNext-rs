@@ -70,6 +70,8 @@ impl SourceArray {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
     pub name: String,
+    /// Group id (0 = none): members of a group move and duplicate together.
+    pub group: i32,
     pub enabled: bool,
     pub x: i32,
     pub y: i32,
@@ -88,6 +90,7 @@ impl Source {
     pub fn new(name: &str, x: i32, y: i32) -> Source {
         Source {
             name: name.to_string(),
+            group: 0,
             enabled: true,
             x,
             y,
@@ -120,6 +123,7 @@ impl Source {
         let mut n = Node::new("Source");
         n.set("Name", self.name.clone());
         put_b(&mut n, "Enabled", self.enabled, true);
+        put_i(&mut n, "Group", self.group, 0);
         n.set("X", self.x.to_string());
         n.set("Y", self.y.to_string());
         put_f(&mut n, "Frequency", self.frequency, d.frequency);
@@ -155,6 +159,7 @@ impl Source {
     pub fn from_xml(n: &Node) -> Source {
         let mut s = Source::new(&get_s(n, "Name", "Source"), 0, 0);
         s.enabled = get_b(n, "Enabled", true);
+        s.group = get_i(n, "Group", 0).max(0);
         s.x = get_i(n, "X", 0);
         s.y = get_i(n, "Y", 0);
         s.frequency = get_f(n, "Frequency", s.frequency);
@@ -190,36 +195,29 @@ impl Source {
         let mut rng = Pcg32::new(project_seed as u32 as u64, stable_hash(&self.name) as u64);
         let (sin, cos) = a.angle.to_radians().sin_cos();
         let mut out = Vec::with_capacity((a.size_x * a.size_y) as usize);
-        let rp = a.random_position.round() as i32;
+        let jitter = |rng: &mut Pcg32, amount: f64| -> i32 {
+            let n = amount as i32;
+            if n <= 0 { 0 } else { rng.next_range(-n, n) }
+        };
         let mut index = 0u32;
         for iy in 0..a.size_y {
             for ix in 0..a.size_x {
                 let dx = (ix as f64 - (a.size_x - 1) as f64 / 2.0) * a.spacing_x;
                 let dy = (iy as f64 - (a.size_y - 1) as f64 / 2.0) * a.spacing_y;
-                let mut x = self.x + (dx * cos + dy * sin).round() as i32;
-                let mut y = self.y + (dy * cos - dx * sin).round() as i32;
-                if rp > 0 {
-                    x += rng.next_range(-rp, rp);
-                    y += rng.next_range(-rp, rp);
-                }
-                let mut f = self.frequency;
-                if a.random_frequency > 0.0 {
-                    f += (rng.next_f64() * 2.0 - 1.0) * a.random_frequency;
-                }
-                let mut ph = self.phase;
-                if a.random_phase > 0.0 {
-                    ph += (rng.next_f64() * 2.0 - 1.0) * a.random_phase;
-                }
-                let mut ow = self.off_width;
-                if a.random_off_width > 0.0 {
-                    ow += rng.next_f64() * a.random_off_width;
-                }
+                let x = self.x + (dx * cos + dy * sin).round_ties_even() as i32;
+                let y = self.y + (dy * cos - dx * sin).round_ties_even() as i32;
+                // the original draws x, y, level, phase, off width in this order, each only when its amount is positive
+                let jx = jitter(&mut rng, a.random_position);
+                let jy = jitter(&mut rng, a.random_position);
+                let jf = jitter(&mut rng, a.random_frequency);
+                let jp = jitter(&mut rng, a.random_phase);
+                let jo = jitter(&mut rng, a.random_off_width);
                 out.push(ElementSpec {
-                    x: x.max(0),
-                    y: y.max(0),
-                    frequency: f.clamp(0.01, 255.0),
-                    phase: ph,
-                    off_width: ow.max(1.0),
+                    x: x + jx,
+                    y: y + jy,
+                    frequency: (self.frequency + jf as f64).clamp(0.01, 255.0),
+                    phase: (self.phase + jp as f64).clamp(-180.0, 180.0),
+                    off_width: (self.off_width.floor() + jo as f64).max(1.0),
                     index,
                 });
                 index += 1;

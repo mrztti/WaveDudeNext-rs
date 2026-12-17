@@ -3,7 +3,7 @@
 
 use wavedude_core::model::part::{fmt_num, ParamType};
 use wavedude_core::model::*;
-use wavedude_core::rendering::scheme::{shipped_schemes, to_hex, parse_hex, Stop};
+use wavedude_core::rendering::scheme::{parse_hex, shipped_schemes, to_hex, Stop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sel {
@@ -18,6 +18,13 @@ pub enum Sel {
 }
 
 impl Sel {
+    /// A source, part, probe or colour scheme, as against a settings object.
+    pub fn is_item(self) -> bool {
+        !matches!(
+            self,
+            Sel::Project | Sel::Scene | Sel::Simulation | Sel::Display
+        )
+    }
     pub fn id(self) -> String {
         format!("{:?}", self)
     }
@@ -42,7 +49,12 @@ pub struct Field {
 }
 
 fn f(section: &'static str, key: &str, label: &str, kind: Kind) -> Field {
-    Field { key: key.to_string(), label: label.to_string(), kind, section }
+    Field {
+        key: key.to_string(),
+        label: label.to_string(),
+        kind,
+        section,
+    }
 }
 fn num(section: &'static str, key: &str, label: &str) -> Field {
     f(section, key, label, Kind::Number)
@@ -50,8 +62,19 @@ fn num(section: &'static str, key: &str, label: &str) -> Field {
 fn flag(section: &'static str, key: &str, label: &str) -> Field {
     f(section, key, label, Kind::Bool)
 }
-fn choice<T: Copy>(section: &'static str, key: &str, label: &str, all: &[T], name: impl Fn(T) -> &'static str) -> Field {
-    f(section, key, label, Kind::Choice(all.iter().map(|&t| name(t).to_string()).collect()))
+fn choice<T: Copy>(
+    section: &'static str,
+    key: &str,
+    label: &str,
+    all: &[T],
+    name: impl Fn(T) -> &'static str,
+) -> Field {
+    f(
+        section,
+        key,
+        label,
+        Kind::Choice(all.iter().map(|&t| name(t).to_string()).collect()),
+    )
 }
 
 pub fn scheme_names(p: &Project) -> Vec<String> {
@@ -73,13 +96,21 @@ pub fn title(p: &Project, sel: Sel) -> String {
         Sel::Source(i) => p.sources.get(i).map(|s| s.name.clone()).unwrap_or_default(),
         Sel::Part(i) => p.parts.get(i).map(|s| s.name.clone()).unwrap_or_default(),
         Sel::Probe(i) => p.probes.get(i).map(|s| s.name.clone()).unwrap_or_default(),
-        Sel::Scheme(i) => p.color_schemes.get(i).map(|s| s.name.clone()).unwrap_or_default(),
+        Sel::Scheme(i) => p
+            .color_schemes
+            .get(i)
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
     }
 }
 
 pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
     match sel {
-        Sel::Project => vec![num("General", "Seed", "Random seed"), f("General", "Reseed", "New random seed", Kind::Action), f("General", "Description", "Description", Kind::Text)],
+        Sel::Project => vec![
+            num("General", "Seed", "Random seed"),
+            f("General", "Reseed", "New random seed", Kind::Action),
+            f("General", "Description", "Description", Kind::Text),
+        ],
         Sel::Scene => vec![
             choice("Scene", "Mode", "Mode", SceneMode::ALL, SceneMode::name),
             num("Scene", "Width", "Width"),
@@ -106,27 +137,58 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
             let names = scheme_names(p);
             let mut v = Vec::new();
             for (pre, label, sec) in [("F", "Field", "Field"), ("I", "Intensity", "Intensity")] {
-                v.push(f(sec, &format!("{}Scheme", pre), "Colour scheme", Kind::Choice(names.clone())));
+                v.push(f(
+                    sec,
+                    &format!("{}Scheme", pre),
+                    "Colour scheme",
+                    Kind::Choice(names.clone()),
+                ));
                 v.push(num(sec, &format!("{}Brightness", pre), "Brightness"));
                 v.push(num(sec, &format!("{}BlackLevel", pre), "Black level"));
-                v.push(flag(sec, &format!("{}Preview", pre), &format!("Show {} picture", label.to_lowercase())));
+                v.push(flag(
+                    sec,
+                    &format!("{}Preview", pre),
+                    &format!("Show {} picture", label.to_lowercase()),
+                ));
                 v.push(flag(sec, &format!("{}Overlay", pre), "Scene outline"));
                 v.push(num(sec, &format!("{}OverlayGain", pre), "Outline gain"));
-                v.push(flag(sec, &format!("{}OverlayInExport", pre), "Outline in the export"));
+                v.push(flag(
+                    sec,
+                    &format!("{}OverlayInExport", pre),
+                    "Outline in the export",
+                ));
             }
             v.push(num("Video", "Fps", "Frames per second"));
             v.push(num("Video", "Quality", "Quality"));
             v.push(num("Export", "ExportFrom", "Export from frame"));
             v.push(num("Export", "ExportTo", "Export to frame (0 = end)"));
-            v.push(flag("Export", "ProbeGraphsInExport", "Probe graphs in the export"));
-            v.push(flag("Export", "ProbeMarkersInExport", "Probe markers in the export"));
-            v.push(flag("Export", "SourceMarkersInExport", "Source markers in the export"));
-            v.push(flag("Preview", "HandlesInPreview", "Handles in the preview"));
+            v.push(flag(
+                "Export",
+                "ProbeGraphsInExport",
+                "Probe graphs in the export",
+            ));
+            v.push(flag(
+                "Export",
+                "ProbeMarkersInExport",
+                "Probe markers in the export",
+            ));
+            v.push(flag(
+                "Export",
+                "SourceMarkersInExport",
+                "Source markers in the export",
+            ));
+            v.push(flag(
+                "Preview",
+                "HandlesInPreview",
+                "Handles in the preview",
+            ));
             v.push(flag("Preview", "LabelsInPreview", "Labels in the preview"));
             v
         }
         Sel::Source(i) => {
-            let Some(_) = p.sources.get(i) else { return vec![] };
+            let Some(_) = p.sources.get(i) else {
+                return vec![];
+            };
             vec![
                 f("General", "Name", "Name", Kind::Text),
                 flag("General", "Enabled", "Enabled"),
@@ -137,7 +199,13 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
                 num("Wave", "Amplitude", "Amplitude (%)"),
                 num("Wave", "Phase", "Phase (degrees)"),
                 choice("Pulse", "Mode", "Mode", SourceMode::ALL, SourceMode::name),
-                choice("Pulse", "PulseShape", "Pulse shape", PulseShape::ALL, PulseShape::name),
+                choice(
+                    "Pulse",
+                    "PulseShape",
+                    "Pulse shape",
+                    PulseShape::ALL,
+                    PulseShape::name,
+                ),
                 num("Pulse", "PulseWidth", "Pulse width (cycles)"),
                 num("Pulse", "OffWidth", "Off width (cycles)"),
                 num("Pulse", "DetachAfter", "Detach after step (-1 = never)"),
@@ -153,7 +221,9 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
             ]
         }
         Sel::Part(i) => {
-            let Some(part) = p.parts.get(i) else { return vec![] };
+            let Some(part) = p.parts.get(i) else {
+                return vec![];
+            };
             let mut v = vec![
                 f("General", "Name", "Name", Kind::Text),
                 flag("General", "Enabled", "Enabled"),
@@ -169,41 +239,86 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
                 };
                 v.push(match &d.ty {
                     ParamType::Bool => flag(sec, d.name, d.name),
-                    ParamType::Enum(names) => f(sec, d.name, d.name, Kind::Choice(names.iter().map(|s| s.to_string()).collect())),
+                    ParamType::Enum(names) => f(
+                        sec,
+                        d.name,
+                        d.name,
+                        Kind::Choice(names.iter().map(|s| s.to_string()).collect()),
+                    ),
                     _ => num(sec, d.name, d.name),
                 });
             }
             for k in 0..part.points.len() {
-                v.push(f("Points", &format!("pt:{}", k), &format!("Point {} (x, y)", k + 1), Kind::Text));
+                v.push(f(
+                    "Points",
+                    &format!("pt:{}", k),
+                    &format!("Point {} (x, y)", k + 1),
+                    Kind::Text,
+                ));
             }
             if part.kind == PartKind::Outline {
                 v.push(f("Points", "add:pt", "Add a point", Kind::Action));
                 v.push(f("Points", "del:pt", "Remove the last point", Kind::Action));
             }
             for k in 0..part.nodes.len() {
-                v.push(f("Nodes", &format!("node:{}", k), &format!("Node {} (x, y, in x, in y, out x, out y)", k + 1), Kind::Text));
+                v.push(f(
+                    "Nodes",
+                    &format!("node:{}", k),
+                    &format!("Node {} (x, y, in x, in y, out x, out y)", k + 1),
+                    Kind::Text,
+                ));
             }
             if part.kind == PartKind::Fiber {
                 v.push(f("Nodes", "add:node", "Add a node", Kind::Action));
                 v.push(f("Nodes", "del:node", "Remove the last node", Kind::Action));
             }
             for k in 0..part.layers.len() {
-                v.push(f("Layers", &format!("layer:{}", k), &format!("Layer {} (thickness, index)", k + 1), Kind::Text));
+                v.push(f(
+                    "Layers",
+                    &format!("layer:{}", k),
+                    &format!("Layer {} (thickness, index)", k + 1),
+                    Kind::Text,
+                ));
             }
             if part.kind == PartKind::InterferenceFilter {
                 v.push(f("Layers", "add:layer", "Add a layer", Kind::Action));
-                v.push(f("Layers", "del:layer", "Remove the last layer", Kind::Action));
+                v.push(f(
+                    "Layers",
+                    "del:layer",
+                    "Remove the last layer",
+                    Kind::Action,
+                ));
             }
             v
         }
         Sel::Probe(i) => {
-            let Some(pr) = p.probes.get(i) else { return vec![] };
+            let Some(pr) = p.probes.get(i) else {
+                return vec![];
+            };
             let mut v = vec![
                 f("General", "Name", "Name", Kind::Text),
                 flag("General", "Active", "Active"),
-                choice("Measure", "Detector", "Detector", Detector::ALL, Detector::name),
-                choice("Measure", "Layer", "Layer", ProbeLayer::ALL, ProbeLayer::name),
-                choice("Measure", "Measurement", "Measurement", Measurement::ALL, Measurement::name),
+                choice(
+                    "Measure",
+                    "Detector",
+                    "Detector",
+                    Detector::ALL,
+                    Detector::name,
+                ),
+                choice(
+                    "Measure",
+                    "Layer",
+                    "Layer",
+                    ProbeLayer::ALL,
+                    ProbeLayer::name,
+                ),
+                choice(
+                    "Measure",
+                    "Measurement",
+                    "Measurement",
+                    Measurement::ALL,
+                    Measurement::name,
+                ),
                 choice("Measure", "Kind", "Kind", ProbeKind::ALL, ProbeKind::name),
                 num("Position", "AX", "A x"),
                 num("Position", "AY", "A y"),
@@ -221,28 +336,53 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
             v.push(num("Measure", "StartAfter", "Start after step"));
             v.push(num("Graph", "BoxX", "Box x"));
             v.push(num("Graph", "BoxY", "Box y"));
-            v.push(choice("Graph", "BoxSize", "Box size", BoxSize::ALL, BoxSize::name));
+            v.push(choice(
+                "Graph",
+                "BoxSize",
+                "Box size",
+                BoxSize::ALL,
+                BoxSize::name,
+            ));
             if pr.box_size == BoxSize::Custom {
                 v.push(num("Graph", "BoxWidth", "Box width"));
                 v.push(num("Graph", "BoxHeight", "Box height"));
             }
-            v.push(choice("Graph", "ScaleMode", "Step axis", ScaleMode::ALL, ScaleMode::name));
+            v.push(choice(
+                "Graph",
+                "ScaleMode",
+                "Step axis",
+                ScaleMode::ALL,
+                ScaleMode::name,
+            ));
             v.push(num("Graph", "Window", "Window (steps)"));
             v.push(flag("Graph", "AutoScaleY", "Auto-scale value axis"));
             if !pr.auto_scale_y {
                 v.push(num("Graph", "YMin", "Value axis min"));
                 v.push(num("Graph", "YMax", "Value axis max"));
             }
-            v.push(choice("Graph", "YScale", "Value scale", ValueScale::ALL, ValueScale::name));
+            v.push(choice(
+                "Graph",
+                "YScale",
+                "Value scale",
+                ValueScale::ALL,
+                ValueScale::name,
+            ));
             v.push(num("Graph", "Decades", "Decades (logarithmic)"));
             v.push(f("Export", "Csv", "Probe data as CSV…", Kind::Action));
             v
         }
         Sel::Scheme(i) => {
-            let Some(s) = p.color_schemes.get(i) else { return vec![] };
+            let Some(s) = p.color_schemes.get(i) else {
+                return vec![];
+            };
             let mut v = vec![f("General", "Name", "Name", Kind::Text)];
             for k in 0..s.stops.len() {
-                v.push(f("Stops", &format!("stop:{}", k), &format!("Stop {} (position, colour)", k + 1), Kind::Text));
+                v.push(f(
+                    "Stops",
+                    &format!("stop:{}", k),
+                    &format!("Stop {} (position, colour)", k + 1),
+                    Kind::Text,
+                ));
             }
             v.push(f("Stops", "add:stop", "Add a stop", Kind::Action));
             v.push(f("Stops", "del:stop", "Remove the last stop", Kind::Action));
@@ -324,7 +464,9 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
             }
         }
         Sel::Source(i) => {
-            let Some(s) = p.sources.get(i) else { return String::new() };
+            let Some(s) = p.sources.get(i) else {
+                return String::new();
+            };
             match key {
                 "Name" => s.name.clone(),
                 "Enabled" => b(s.enabled),
@@ -333,7 +475,11 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
                 "Frequency" => fmt_num(s.frequency),
                 "Wavelength" => {
                     let w = p.simulation.wavelength_of(s.frequency);
-                    if w.is_finite() { format!("{:.2}", w) } else { "—".into() }
+                    if w.is_finite() {
+                        format!("{:.2}", w)
+                    } else {
+                        "—".into()
+                    }
                 }
                 "Amplitude" => fmt_num(s.amplitude),
                 "Phase" => fmt_num(s.phase),
@@ -355,7 +501,9 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
             }
         }
         Sel::Part(i) => {
-            let Some(part) = p.parts.get(i) else { return String::new() };
+            let Some(part) = p.parts.get(i) else {
+                return String::new();
+            };
             match key {
                 "Name" => return part.name.clone(),
                 "Enabled" => return b(part.enabled),
@@ -364,18 +512,41 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
                 "Angle" => return fmt_num(part.angle),
                 _ => {}
             }
-            if let Some(k) = key.strip_prefix("pt:").and_then(|s| s.parse::<usize>().ok()) {
-                return part.points.get(k).map(|q| format!("{}, {}", fmt_num(q.x), fmt_num(q.y))).unwrap_or_default();
+            if let Some(k) = key
+                .strip_prefix("pt:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                return part
+                    .points
+                    .get(k)
+                    .map(|q| format!("{}, {}", fmt_num(q.x), fmt_num(q.y)))
+                    .unwrap_or_default();
             }
-            if let Some(k) = key.strip_prefix("node:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(k) = key
+                .strip_prefix("node:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 return part
                     .nodes
                     .get(k)
-                    .map(|n| [n.x, n.y, n.in_x, n.in_y, n.out_x, n.out_y].iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(", "))
+                    .map(|n| {
+                        [n.x, n.y, n.in_x, n.in_y, n.out_x, n.out_y]
+                            .iter()
+                            .map(|v| fmt_num(*v))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
                     .unwrap_or_default();
             }
-            if let Some(k) = key.strip_prefix("layer:").and_then(|s| s.parse::<usize>().ok()) {
-                return part.layers.get(k).map(|l| format!("{}, {}", fmt_num(l.thickness), fmt_num(l.index))).unwrap_or_default();
+            if let Some(k) = key
+                .strip_prefix("layer:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                return part
+                    .layers
+                    .get(k)
+                    .map(|l| format!("{}, {}", fmt_num(l.thickness), fmt_num(l.index)))
+                    .unwrap_or_default();
             }
             match part.kind.spec().iter().find(|d| d.name == key) {
                 Some(d) => {
@@ -391,7 +562,9 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
             }
         }
         Sel::Probe(i) => {
-            let Some(pr) = p.probes.get(i) else { return String::new() };
+            let Some(pr) = p.probes.get(i) else {
+                return String::new();
+            };
             match key {
                 "Name" => pr.name.clone(),
                 "Active" => b(pr.active),
@@ -422,12 +595,21 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
             }
         }
         Sel::Scheme(i) => {
-            let Some(s) = p.color_schemes.get(i) else { return String::new() };
+            let Some(s) = p.color_schemes.get(i) else {
+                return String::new();
+            };
             if key == "Name" {
                 return s.name.clone();
             }
-            if let Some(k) = key.strip_prefix("stop:").and_then(|s| s.parse::<usize>().ok()) {
-                return s.stops.get(k).map(|st| format!("{}, {}", fmt_num(st.at), to_hex(st.color))).unwrap_or_default();
+            if let Some(k) = key
+                .strip_prefix("stop:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                return s
+                    .stops
+                    .get(k)
+                    .map(|st| format!("{}, {}", fmt_num(st.at), to_hex(st.color)))
+                    .unwrap_or_default();
             }
             String::new()
         }
@@ -435,11 +617,16 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
 }
 
 fn parse_list(text: &str) -> Vec<f64> {
-    text.split([',', ';']).filter_map(|t| t.trim().parse::<f64>().ok()).collect()
+    text.split([',', ';'])
+        .filter_map(|t| t.trim().parse::<f64>().ok())
+        .collect()
 }
 
 fn pb(v: &str) -> bool {
-    matches!(v.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on")
+    matches!(
+        v.trim().to_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
 }
 
 /// Writes a form value into the project. Returns true when the project changed.
@@ -501,7 +688,9 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 "FourthOrderLaplacian" => s.fourth_order_laplacian = pb(v),
                 "WaveSpeed" => s.wave_speed = fnum().unwrap_or(s.wave_speed),
                 "TimeDecay" => s.time_decay = fnum().unwrap_or(s.time_decay),
-                "SourceFrequencyScale" => s.source_frequency_scale = fnum().unwrap_or(s.source_frequency_scale),
+                "SourceFrequencyScale" => {
+                    s.source_frequency_scale = fnum().unwrap_or(s.source_frequency_scale)
+                }
                 "IntensityScale" => s.intensity_scale = fnum().unwrap_or(s.intensity_scale),
                 _ => {}
             }
@@ -509,7 +698,11 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
         Sel::Display => {
             let d = &mut p.display;
             if key != "Fps" && key.len() > 1 && (key.starts_with('F') || key.starts_with('I')) {
-                let l = if key.starts_with('F') { &mut d.field } else { &mut d.intensity };
+                let l = if key.starts_with('F') {
+                    &mut d.field
+                } else {
+                    &mut d.intensity
+                };
                 match &key[1..] {
                     "Scheme" => l.color_scheme = v.to_string(),
                     "Brightness" => l.brightness = fnum().unwrap_or(l.brightness),
@@ -536,7 +729,9 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
             }
         }
         Sel::Source(i) => {
-            let Some(s) = p.sources.get_mut(i) else { return };
+            let Some(s) = p.sources.get_mut(i) else {
+                return;
+            };
             match key {
                 "Name" => s.name = v.trim().to_string(),
                 "Enabled" => s.enabled = pb(v),
@@ -555,15 +750,23 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 "SpacingX" => s.array.spacing_x = fnum().unwrap_or(s.array.spacing_x),
                 "SpacingY" => s.array.spacing_y = fnum().unwrap_or(s.array.spacing_y),
                 "ArrayAngle" => s.array.angle = fnum().unwrap_or(s.array.angle),
-                "RandomFrequency" => s.array.random_frequency = fnum().unwrap_or(s.array.random_frequency),
+                "RandomFrequency" => {
+                    s.array.random_frequency = fnum().unwrap_or(s.array.random_frequency)
+                }
                 "RandomPhase" => s.array.random_phase = fnum().unwrap_or(s.array.random_phase),
-                "RandomOffWidth" => s.array.random_off_width = fnum().unwrap_or(s.array.random_off_width),
-                "RandomPosition" => s.array.random_position = fnum().unwrap_or(s.array.random_position),
+                "RandomOffWidth" => {
+                    s.array.random_off_width = fnum().unwrap_or(s.array.random_off_width)
+                }
+                "RandomPosition" => {
+                    s.array.random_position = fnum().unwrap_or(s.array.random_position)
+                }
                 _ => {}
             }
         }
         Sel::Part(i) => {
-            let Some(part) = p.parts.get_mut(i) else { return };
+            let Some(part) = p.parts.get_mut(i) else {
+                return;
+            };
             match key {
                 "Name" => {
                     part.name = v.trim().to_string();
@@ -586,7 +789,11 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     return;
                 }
                 "add:pt" => {
-                    let (x, y) = part.points.last().map(|q| (q.x + 10.0, q.y + 10.0)).unwrap_or((0.0, 0.0));
+                    let (x, y) = part
+                        .points
+                        .last()
+                        .map(|q| (q.x + 10.0, q.y + 10.0))
+                        .unwrap_or((0.0, 0.0));
                     part.points.push(PartPoint { x, y });
                     return;
                 }
@@ -597,8 +804,18 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     return;
                 }
                 "add:node" => {
-                    let l = part.nodes.last().cloned().unwrap_or(FiberNode { x: 0.0, y: 0.0, in_x: -50.0, in_y: 0.0, out_x: 50.0, out_y: 0.0 });
-                    part.nodes.push(FiberNode { x: l.x + 100.0, ..l });
+                    let l = part.nodes.last().cloned().unwrap_or(FiberNode {
+                        x: 0.0,
+                        y: 0.0,
+                        in_x: -50.0,
+                        in_y: 0.0,
+                        out_x: 50.0,
+                        out_y: 0.0,
+                    });
+                    part.nodes.push(FiberNode {
+                        x: l.x + 100.0,
+                        ..l
+                    });
                     return;
                 }
                 "del:node" => {
@@ -608,7 +825,10 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     return;
                 }
                 "add:layer" => {
-                    part.layers.push(FilterLayer { thickness: 2.0, index: 1.5 });
+                    part.layers.push(FilterLayer {
+                        thickness: 2.0,
+                        index: 1.5,
+                    });
                     return;
                 }
                 "del:layer" => {
@@ -619,7 +839,10 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 }
                 _ => {}
             }
-            if let Some(k) = key.strip_prefix("pt:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(k) = key
+                .strip_prefix("pt:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 let l = parse_list(v);
                 if let (Some(q), true) = (part.points.get_mut(k), l.len() >= 2) {
                     q.x = l[0];
@@ -627,14 +850,27 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 }
                 return;
             }
-            if let Some(k) = key.strip_prefix("node:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(k) = key
+                .strip_prefix("node:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 let l = parse_list(v);
                 if let (Some(n), true) = (part.nodes.get_mut(k), l.len() >= 6) {
-                    *n = FiberNode { x: l[0], y: l[1], in_x: l[2], in_y: l[3], out_x: l[4], out_y: l[5] };
+                    *n = FiberNode {
+                        x: l[0],
+                        y: l[1],
+                        in_x: l[2],
+                        in_y: l[3],
+                        out_x: l[4],
+                        out_y: l[5],
+                    };
                 }
                 return;
             }
-            if let Some(k) = key.strip_prefix("layer:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(k) = key
+                .strip_prefix("layer:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 let l = parse_list(v);
                 if let (Some(n), true) = (part.layers.get_mut(k), l.len() >= 2) {
                     n.thickness = l[0];
@@ -645,7 +881,10 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
             if let Some(d) = part.kind.spec().iter().find(|d| d.name == key).cloned() {
                 let val = match &d.ty {
                     ParamType::Bool => Some(pb(v) as i32 as f64),
-                    ParamType::Enum(names) => names.iter().position(|n| n.eq_ignore_ascii_case(v.trim())).map(|k| k as f64),
+                    ParamType::Enum(names) => names
+                        .iter()
+                        .position(|n| n.eq_ignore_ascii_case(v.trim()))
+                        .map(|k| k as f64),
                     _ => fnum(),
                 };
                 if let Some(val) = val {
@@ -698,7 +937,9 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
         }
         Sel::Scheme(i) => {
             let old_name = p.color_schemes.get(i).map(|s| s.name.clone());
-            let Some(s) = p.color_schemes.get_mut(i) else { return };
+            let Some(s) = p.color_schemes.get_mut(i) else {
+                return;
+            };
             match key {
                 "Name" => {
                     s.name = v.trim().to_string();
@@ -723,7 +964,10 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     }
                 }
                 _ => {
-                    if let Some(k) = key.strip_prefix("stop:").and_then(|s| s.parse::<usize>().ok()) {
+                    if let Some(k) = key
+                        .strip_prefix("stop:")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
                         let mut it = v.split(',');
                         let at = it.next().and_then(|t| t.trim().parse::<f64>().ok());
                         let col = it.next().and_then(parse_hex);
@@ -738,6 +982,25 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     }
                 }
             }
+        }
+    }
+}
+
+impl Sel {
+    /// The source, part or probe this selects (none for settings objects and colour schemes).
+    pub fn item_ref(self) -> Option<ItemRef> {
+        match self {
+            Sel::Source(i) => Some(ItemRef::Source(i)),
+            Sel::Part(i) => Some(ItemRef::Part(i)),
+            Sel::Probe(i) => Some(ItemRef::Probe(i)),
+            _ => None,
+        }
+    }
+    pub fn from_ref(r: ItemRef) -> Sel {
+        match r {
+            ItemRef::Source(i) => Sel::Source(i),
+            ItemRef::Part(i) => Sel::Part(i),
+            ItemRef::Probe(i) => Sel::Probe(i),
         }
     }
 }

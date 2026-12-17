@@ -1,6 +1,6 @@
 //! Probes: sampling pixels of a running simulation into series and profiles.
 
-use crate::engine::WaveSimulator;
+use crate::engine::{ProbeSamples, WaveSimulator};
 use crate::model::{Detector, Measurement, Probe, ProbeKind, ProbeLayer};
 use crate::pcg32::{stable_hash, Pcg32};
 
@@ -94,6 +94,7 @@ pub struct ProbeTrace {
 
 struct State {
     spec: Probe,
+    offset: usize,
     pixels: Vec<(i32, i32)>,
     integ: Vec<f64>,
     processes: Vec<PoissonProcess>,
@@ -105,11 +106,13 @@ struct State {
 pub struct ProbeCollector {
     states: Vec<State>,
     every: u64,
+    total: usize,
 }
 
 impl ProbeCollector {
     pub fn new(probes: &[Probe], width: usize, height: usize, steps: usize, every: usize, seed: i32) -> ProbeCollector {
         let mut states = Vec::new();
+        let mut next_offset = 0usize;
         for p in probes.iter().filter(|p| p.active) {
             let pixels = match p.kind {
                 ProbeKind::Point => {
@@ -139,28 +142,46 @@ impl ProbeCollector {
                 profiles: Vec::new(),
                 pixels: pixels.clone(),
             };
-            states.push(State { spec: p.clone(), integ: vec![0.0; pixels.len()], pixels, processes, line_process, last_count: 0, trace });
+            let offset = next_offset;
+            next_offset += pixels.len();
+            states.push(State { spec: p.clone(), offset, integ: vec![0.0; pixels.len()], pixels, processes, line_process, last_count: 0, trace });
         }
-        ProbeCollector { states, every: every.max(1) as u64 }
+        ProbeCollector { states, every: every.max(1) as u64, total: next_offset }
     }
 
-    fn value(sim: &WaveSimulator, layer: ProbeLayer, x: i32, y: i32) -> f32 {
-        match layer {
-            ProbeLayer::Field => sim.field_at(x, y),
-            ProbeLayer::Intensity => sim.intensity_at(x, y),
+    /// Every probe pixel in order, probe after probe: the pixels an engine is asked to record.
+    pub fn pixels(&self) -> Vec<(i32, i32)> {
+        self.states.iter().flat_map(|s| s.pixels.iter().copied()).collect()
+    }
+
+    /// Feeds the values an engine recorded, starting at step `first_step`.
+    pub fn feed(&mut self, first_step: u64, s: &ProbeSamples) {
+        debug_assert_eq!(s.pixels, self.total);
+        for k in 0..s.steps {
+            let r = k * s.pixels..(k + 1) * s.pixels;
+            let inten: &[f32] = if s.intensity.is_empty() { &[] } else { &s.intensity[r.clone()] };
+            self.step_values(first_step + k as u64, &s.field[r], inten);
         }
     }
 
-    /// Called after step number `step` (0-based) has been made.
+    /// Called after step number `step` (0-based) has been made, reading the simulator directly.
     pub fn sample(&mut self, sim: &WaveSimulator, step: u64) {
+        let px = self.pixels();
+        let field: Vec<f32> = px.iter().map(|&(x, y)| sim.field_at(x, y)).collect();
+        let inten: Vec<f32> = px.iter().map(|&(x, y)| sim.intensity_at(x, y)).collect();
+        self.step_values(step, &field, &inten);
+    }
+
+    fn step_values(&mut self, step: u64, field: &[f32], inten: &[f32]) {
         let frame = step % self.every == 0;
         for s in &mut self.states {
+            let at = |v: &[f32], i: usize| v.get(s.offset + i).copied().unwrap_or(0.0);
             let p = &s.spec;
             let integrated = p.measurement == Measurement::IntegratedValue;
             let counting = p.detector != Detector::Standard;
             if integrated && step >= p.start_after as u64 {
-                for (i, &(x, y)) in s.pixels.iter().enumerate() {
-                    s.integ[i] += sim.intensity_at(x, y) as f64;
+                for i in 0..s.pixels.len() {
+                    s.integ[i] += at(inten, i) as f64;
                 }
             }
             match (p.kind, p.detector) {
@@ -173,13 +194,13 @@ impl ProbeCollector {
                 (ProbeKind::Point, _) => {
                     let v = match s.pixels.first() {
                         None => 0.0,
-                        Some(&(x, y)) => {
+                        Some(_) => {
                             if integrated {
                                 s.integ[0] as f32
                             } else if p.measurement == Measurement::Value || p.layer == ProbeLayer::Intensity {
-                                sim.intensity_at(x, y)
+                                at(inten, 0)
                             } else {
-                                sim.field_at(x, y)
+                                at(field, 0)
                             }
                         }
                     };
@@ -210,7 +231,7 @@ impl ProbeCollector {
                             .pixels
                             .iter()
                             .enumerate()
-                            .map(|(i, &(x, y))| if integrated { s.integ[i] as f32 } else { Self::value(sim, p.layer, x, y) })
+                            .map(|(i, _)| if integrated { s.integ[i] as f32 } else if p.layer == ProbeLayer::Field { at(field, i) } else { at(inten, i) })
                             .collect();
                         s.trace.profiles.push(prof);
                     }

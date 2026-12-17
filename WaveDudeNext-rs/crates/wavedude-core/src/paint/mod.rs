@@ -50,6 +50,9 @@ fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &Wave
             let (u, v) = to_frame(x as f64, y as f64);
             let (centre, depth) = prepared.eval_depth(u, v);
             let px4 = &mut row[x * 4..x * 4 + 4];
+            if centre.is_none() && depth > 2.0 {
+                continue;
+            }
             if let Some(m) = centre {
                 if depth > 2.0 {
                     apply(px4, &[Some(m)]);

@@ -4,8 +4,6 @@ use crate::engine::*;
 use crate::model::*;
 use crate::paint::{paint_parts, WaveContext};
 use crate::probes::{ProbeCollector, ProbeTrace};
-use crate::rendering::{field_index, intensity_index};
-use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -128,8 +126,8 @@ impl RunSpec {
         RunSpec {
             width: pixels.width,
             height: pixels.height,
-            out_width: (pixels.width / d).max(1),
-            out_height: (pixels.height / d).max(1),
+            out_width: (pixels.width + d - 1) / d,
+            out_height: (pixels.height + d - 1) / d,
             steps: p.simulation.steps as usize,
             every: p.simulation.visualize_every as usize,
             quality,
@@ -168,63 +166,24 @@ impl RunSpec {
     pub fn store_bytes(&self) -> usize {
         self.stored_frames() * self.layers() * self.out_width * self.out_height
     }
-    pub fn build_engine(&self) -> WaveSimulator {
-        WaveSimulator::new(self.scene.clone(), self.options, self.emitters.clone())
+    /// The CPU engine for this run (the reference implementation).
+    pub fn build_cpu_engine(&self) -> Box<dyn WaveEngine> {
+        let mut sim = WaveSimulator::new(self.scene.clone(), self.options, self.emitters.clone());
+        sim.set_track_intensity(self.track_intensity);
+        Box::new(sim)
+    }
+
+    pub fn capture_params(&self) -> CaptureParams {
+        CaptureParams {
+            divisor: self.quality.resolution_divisor.max(1),
+            field_brightness: self.field_brightness as f32,
+            intensity_brightness: self.intensity_brightness as f32,
+            with_intensity: self.track_intensity,
+        }
     }
 }
 
 // ---------------------------------------------------------------- frames
-
-/// One captured frame: palette indices of the field and (when tracked) the intensity.
-#[derive(Clone, Debug)]
-pub struct Frame {
-    pub step: usize,
-    pub field: Vec<u8>,
-    pub intensity: Option<Vec<u8>>,
-}
-
-/// Captures the engine's state at the store's resolution.
-pub fn capture(spec: &RunSpec, sim: &WaveSimulator, step: usize) -> Frame {
-    let (w, h) = (spec.width, spec.height);
-    let (ow, oh) = (spec.out_width, spec.out_height);
-    let d = spec.quality.resolution_divisor.max(1);
-    let mut f = vec![0.0f32; w * h];
-    sim.copy_field(&mut f);
-    let mut field = vec![0u8; ow * oh];
-    let fb = spec.field_brightness;
-    reduce(&f, w, d, ow, &mut field, |v| field_index(v, fb));
-    let intensity = if spec.track_intensity {
-        let mut i = vec![0.0f32; w * h];
-        sim.copy_intensity(&mut i);
-        let mut out = vec![0u8; ow * oh];
-        let ib = spec.intensity_brightness;
-        reduce(&i, w, d, ow, &mut out, |v| intensity_index(v, ib));
-        Some(out)
-    } else {
-        None
-    };
-    Frame { step, field, intensity }
-}
-
-fn reduce(src: &[f32], w: usize, d: usize, ow: usize, out: &mut [u8], index: impl Fn(f32) -> u8 + Sync) {
-    out.par_chunks_mut(ow).enumerate().for_each(|(oy, row)| {
-        for (ox, o) in row.iter_mut().enumerate() {
-            let v = if d == 1 {
-                src[oy * w + ox]
-            } else {
-                let mut s = 0.0;
-                for dy in 0..d {
-                    let base = (oy * d + dy) * w + ox * d;
-                    for dx in 0..d {
-                        s += src[base + dx];
-                    }
-                }
-                s / (d * d) as f32
-            };
-            *o = index(v);
-        }
-    });
-}
 
 // ---------------------------------------------------------------- the run
 
@@ -254,6 +213,11 @@ pub struct SimulationRun {
 
 impl SimulationRun {
     pub fn start(spec: RunSpec) -> SimulationRun {
+        Self::start_with(spec, cpu_builder())
+    }
+
+    /// Starts a run on the engine `builder` makes.
+    pub fn start_with(spec: RunSpec, builder: EngineBuilder) -> SimulationRun {
         let shared = Arc::new(Shared {
             spec,
             frames: Mutex::new(Vec::new()),
@@ -264,7 +228,7 @@ impl SimulationRun {
             stop: AtomicBool::new(false),
         });
         let s = shared.clone();
-        let handle = std::thread::Builder::new().name("wavedude-run".into()).spawn(move || run_loop(s)).ok();
+        let handle = std::thread::Builder::new().name("wavedude-run".into()).spawn(move || run_loop(s, builder)).ok();
         SimulationRun { shared, handle }
     }
 
@@ -319,15 +283,36 @@ impl Drop for SimulationRun {
     }
 }
 
-fn run_loop(s: Arc<Shared>) {
+/// How many steps are made between two collections of the probes' recordings.
+const PROBE_BATCH: u64 = 64;
+/// Captures an engine may have under way while it steps on.
+const CAPTURES_IN_FLIGHT: usize = 3;
+
+fn run_loop(s: Arc<Shared>, builder: EngineBuilder) {
     let spec = &s.spec;
-    let mut sim = spec.build_engine();
+    let mut engine = builder(spec);
     let mut collector = ProbeCollector::new(&spec.probes, spec.width, spec.height, spec.steps, spec.every, spec.seed);
+    engine.set_probe_pixels(&collector.pixels());
+    let params = spec.capture_params();
     let stride = spec.every * spec.quality.frame_divisor.max(1);
+    let mut fed = 0u64;
+    let collect = |engine: &mut dyn WaveEngine, collector: &mut ProbeCollector, fed: &mut u64| {
+        let samples = engine.drain_probes();
+        collector.feed(*fed, &samples);
+        *fed += samples.steps as u64;
+    };
+    let mut inflight: std::collections::VecDeque<PendingFrame> = Default::default();
+    let finish = |inflight: &mut std::collections::VecDeque<PendingFrame>| {
+        while let Some(p) = inflight.pop_front() {
+            s.frames.lock().unwrap().push(Arc::new(p()));
+        }
+    };
     let mut last_publish = std::time::Instant::now();
     let mut stopped = false;
     for i in 0..spec.steps {
         while s.pause.load(Ordering::SeqCst) && !s.stop.load(Ordering::SeqCst) {
+            finish(&mut inflight);
+            collect(engine.as_mut(), &mut collector, &mut fed);
             *s.state.lock().unwrap() = RunState::Paused;
             *s.traces.lock().unwrap() = collector.traces();
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -337,18 +322,27 @@ fn run_loop(s: Arc<Shared>) {
             break;
         }
         *s.state.lock().unwrap() = RunState::Running;
-        sim.step();
-        collector.sample(&sim, i as u64);
-        if i % stride == 0 {
-            let f = capture(spec, &sim, i);
-            s.frames.lock().unwrap().push(Arc::new(f));
+        engine.step();
+        let i = i as u64;
+        if i % stride as u64 == 0 {
+            inflight.push_back(engine.capture_async(&params));
+            while inflight.len() > CAPTURES_IN_FLIGHT {
+                let f = inflight.pop_front().expect("queued")();
+                s.frames.lock().unwrap().push(Arc::new(f));
+            }
         }
-        s.step.store(i as u64 + 1, Ordering::Relaxed);
+        s.step.store(i + 1, Ordering::Relaxed);
+        if (i + 1) % PROBE_BATCH == 0 {
+            collect(engine.as_mut(), &mut collector, &mut fed);
+        }
         if last_publish.elapsed().as_millis() >= 100 {
+            collect(engine.as_mut(), &mut collector, &mut fed);
             *s.traces.lock().unwrap() = collector.traces();
             last_publish = std::time::Instant::now();
         }
     }
+    finish(&mut inflight);
+    collect(engine.as_mut(), &mut collector, &mut fed);
     *s.traces.lock().unwrap() = collector.traces();
     *s.state.lock().unwrap() = if stopped { RunState::Stopped } else { RunState::Completed };
 }
@@ -360,18 +354,43 @@ pub struct ScratchResult {
     pub traces: Vec<ProbeTrace>,
 }
 
-/// Computes timeline frame `k` of the project as it is now, from step 0, probes sampled.
+/// Computes timeline frame `k` of the project as it is now, from step 0, probes sampled, on the CPU engine.
 /// `cancel` is polled between steps; None is returned when it was set.
 pub fn scratch_frame(spec: &RunSpec, k: usize, cancel: &AtomicBool) -> Option<ScratchResult> {
+    scratch_frame_with(spec, k, cancel, &cpu_builder())
+}
+
+/// The same on the engine `builder` makes.
+pub fn scratch_frame_with(spec: &RunSpec, k: usize, cancel: &AtomicBool, builder: &EngineBuilder) -> Option<ScratchResult> {
     let target = (k * spec.every).min(spec.steps.saturating_sub(1));
-    let mut sim = spec.build_engine();
+    let t0 = std::time::Instant::now();
+    let mut engine = builder(spec);
+    let t_build = t0.elapsed().as_millis();
     let mut collector = ProbeCollector::new(&spec.probes, spec.width, spec.height, target + 1, spec.every, spec.seed);
+    engine.set_probe_pixels(&collector.pixels());
+    let mut fed = 0u64;
     for i in 0..=target {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        sim.step();
-        collector.sample(&sim, i as u64);
+        engine.step();
+        if (i as u64 + 1) % PROBE_BATCH == 0 {
+            let s = engine.drain_probes();
+            collector.feed(fed, &s);
+            fed += s.steps as u64;
+        }
     }
-    Some(ScratchResult { frame: capture(spec, &sim, target), traces: collector.into_traces() })
+    let s = engine.drain_probes();
+    collector.feed(fed, &s);
+    let t_steps = t0.elapsed().as_millis();
+    let frame = engine.capture(&spec.capture_params());
+    if std::env::var_os("WAVEDUDE_PACE").is_some() {
+        eprintln!("scratch frame {k}: engine {t_build} ms, {} steps done at {t_steps} ms, captured at {} ms", target + 1, t0.elapsed().as_millis());
+    }
+    Some(ScratchResult { frame, traces: collector.into_traces() })
+}
+
+/// The CPU engine as an engine builder.
+pub fn cpu_builder() -> EngineBuilder {
+    Arc::new(|spec: &RunSpec| spec.build_cpu_engine())
 }

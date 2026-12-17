@@ -10,6 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 wavedude-core = { path = "../wavedude-core" }
-gpui-kit = "1"
-smallvec = "1"
-image = { version = "0.25", default-features = false }
+wavedude-gpu = { path = "../wavedude-gpu" }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+bytemuck = { version = "1", features = ["derive"] }
+rfd = { version = "0.15", default-features = false }
+log = "0.4"
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }

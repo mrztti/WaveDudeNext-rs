@@ -1,6 +1,6 @@
 //! Exports: float-coloured stills and PNG sequences, the scene outline overlay, probe CSV.
 
-use crate::engine::ScenePixels;
+use crate::engine::{EngineBuilder, ScenePixels};
 use crate::model::*;
 use crate::probes::ProbeTrace;
 use crate::rendering::*;
@@ -145,6 +145,17 @@ pub fn export_png_sequence(
     progress: &dyn Fn(usize, usize),
     cancel: &AtomicBool,
 ) -> Result<usize, String> {
+    export_png_sequence_with(p, opts, progress, cancel, &cpu_builder())
+}
+
+/// The same on the engine `builder` makes.
+pub fn export_png_sequence_with(
+    p: &Project,
+    opts: &ExportOptions,
+    progress: &dyn Fn(usize, usize),
+    cancel: &AtomicBool,
+    builder: &EngineBuilder,
+) -> Result<usize, String> {
     let pixels = compose_scene(p)?;
     let spec = RunSpec::create(p, &pixels, PreviewQuality::default());
     std::fs::create_dir_all(&opts.folder).map_err(|e| e.to_string())?;
@@ -156,7 +167,9 @@ pub fn export_png_sequence(
     let outline = scene_outline(&pixels);
     let total_frames = spec.frame_count();
     let last = if opts.to_frame == 0 { total_frames - 1 } else { opts.to_frame.min(total_frames - 1) };
-    let mut sim = spec.build_engine();
+    let mut spec = spec;
+    spec.track_intensity = spec.track_intensity || opts.intensity;
+    let mut sim = builder(&spec);
     let mut plane = vec![0.0f32; w * h];
     let mut rgba = vec![0u8; w * h * 4];
     let mut written = 0;
@@ -174,7 +187,7 @@ pub fn export_png_sequence(
             continue;
         }
         if opts.field {
-            sim.copy_field(&mut plane);
+            sim.copy_planes(Some(&mut plane), None);
             lf.field_rgba(&plane, &mut rgba);
             if opts.outline && p.display.field.overlay_in_export && p.display.field.overlay {
                 let mut bgra = rgba.clone();
@@ -192,7 +205,7 @@ pub fn export_png_sequence(
             written += 1;
         }
         if opts.intensity {
-            sim.copy_intensity(&mut plane);
+            sim.copy_planes(None, Some(&mut plane));
             li.intensity_rgba(&plane, &mut rgba);
             write_png(&opts.folder.join(format!("{}_intensity_{:0w$}.png", opts.base_name, k, w = digits)), w, h, &rgba)?;
             written += 1;

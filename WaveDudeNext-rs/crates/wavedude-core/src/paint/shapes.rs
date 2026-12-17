@@ -54,10 +54,72 @@ struct Body {
     mirror: bool,
 }
 
+/// The segments of a fibre's path in a coarse grid, so that a point only looks at the segments within reach of it.
+#[derive(Clone)]
+struct SegGrid {
+    min: (f64, f64),
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl SegGrid {
+    /// `reach` is how far from a point a segment can still matter; the cells are at least that wide.
+    fn new(path: &[(f64, f64)], reach: f64) -> SegGrid {
+        let cell = reach.max(8.0);
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &(x, y) in path {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let nx = (((x1 - x0) / cell) as usize + 1).min(4096);
+        let ny = (((y1 - y0) / cell) as usize + 1).min(4096);
+        let mut g = SegGrid { min: (x0, y0), cell, nx, ny, cells: vec![Vec::new(); nx * ny] };
+        for i in 0..path.len().saturating_sub(1) {
+            let (a, b) = (path[i], path[i + 1]);
+            let (cx0, cy0) = g.cell_of(a.0.min(b.0), a.1.min(b.1));
+            let (cx1, cy1) = g.cell_of(a.0.max(b.0), a.1.max(b.1));
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    g.cells[cy * nx + cx].push(i as u32);
+                }
+            }
+        }
+        g
+    }
+
+    fn cell_of(&self, x: f64, y: f64) -> (usize, usize) {
+        let cx = ((x - self.min.0) / self.cell).floor().clamp(0.0, (self.nx - 1) as f64) as usize;
+        let cy = ((y - self.min.1) / self.cell).floor().clamp(0.0, (self.ny - 1) as f64) as usize;
+        (cx, cy)
+    }
+
+    /// The indices, in order and once each, of the segments that may lie within one cell width of the point.
+    fn near(&self, x: f64, y: f64, out: &mut Vec<u32>) {
+        out.clear();
+        let (fx, fy) = ((x - self.min.0) / self.cell, (y - self.min.1) / self.cell);
+        if fx < -1.0 || fy < -1.0 || fx > self.nx as f64 + 1.0 || fy > self.ny as f64 + 1.0 {
+            return;
+        }
+        let (cx, cy) = (fx.floor() as i64, fy.floor() as i64);
+        for yy in (cy - 1).max(0)..=(cy + 1).min(self.ny as i64 - 1) {
+            for xx in (cx - 1).max(0)..=(cx + 1).min(self.nx as i64 - 1) {
+                out.extend_from_slice(&self.cells[yy as usize * self.nx + xx as usize]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
 pub struct Prepared {
     pub part: Part,
     poly: Vec<(f64, f64)>,
     path: Vec<(f64, f64)>,
+    grid: Option<SegGrid>,
     ripples: Vec<(f64, f64)>,
     wavelength: f64,
     focal: f64,
@@ -193,7 +255,11 @@ impl Prepared {
             _ => {}
         }
         let extent = extent_of(part, &poly, &path);
-        Prepared { part: part.clone(), poly, path, ripples, wavelength, focal, extent, background }
+        let grid = (k == PartKind::Fiber && path.len() >= 2).then(|| {
+            let ro = part.num("CoreDiameter") / 2.0 + part.num("CladdingThickness");
+            SegGrid::new(&path, ro + 3.0)
+        });
+        Prepared { part: part.clone(), poly, path, grid, ripples, wavelength, focal, extent, background }
     }
 
     /// Material at (u, v) in the part frame, if the part is there.
@@ -210,8 +276,41 @@ impl Prepared {
         }
     }
 
-    fn outside_distance(&self, _u: f64, _v: f64) -> f64 {
-        0.0
+    /// The path segments that can matter at (u, v), in path order: all of them without a grid.
+    fn near_segments(&self, u: f64, v: f64) -> Vec<usize> {
+        match &self.grid {
+            Some(g) => {
+                thread_local! {
+                    static SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+                }
+                SCRATCH.with(|s| {
+                    let mut s = s.borrow_mut();
+                    g.near(u, v, &mut s);
+                    s.iter().map(|&i| i as usize).collect()
+                })
+            }
+            None => (0..self.path.len().saturating_sub(1)).collect(),
+        }
+    }
+
+    /// How far outside the part's footprint a point certainly is (0 when it may be at an edge), so that the painter
+    /// can skip the supersampling of pixels far from the part.
+    fn outside_distance(&self, u: f64, v: f64) -> f64 {
+        match self.part.kind {
+            PartKind::Fiber if self.grid.is_some() => {
+                let ro = self.part.num("CoreDiameter") / 2.0 + self.part.num("CladdingThickness");
+                let mut best = f64::INFINITY;
+                for i in self.near_segments(u, v) {
+                    let ((x1, y1), (x2, y2)) = (self.path[i], self.path[i + 1]);
+                    let (dx, dy) = (x2 - x1, y2 - y1);
+                    let l2 = dx * dx + dy * dy;
+                    let t = if l2 < 1e-12 { 0.0 } else { (((u - x1) * dx + (v - y1) * dy) / l2).clamp(0.0, 1.0) };
+                    best = best.min(((u - x1 - t * dx).powi(2) + (v - y1 - t * dy).powi(2)).sqrt());
+                }
+                (best - ro).max(0.0)
+            }
+            _ => 0.0,
+        }
     }
 
     fn finish(&self, b: Body) -> Material {
@@ -492,7 +591,7 @@ impl Prepared {
         let mut bt = 0.0;
         let mut bi = 0;
         let mut bnx = 0.0;
-        for i in 0..=last {
+        for i in self.near_segments(u, v) {
             let (x1, y1) = self.path[i];
             let (x2, y2) = self.path[i + 1];
             let (dx, dy) = (x2 - x1, y2 - y1);

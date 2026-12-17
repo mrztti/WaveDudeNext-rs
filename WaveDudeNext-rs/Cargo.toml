@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wavedude-core", "crates/wavedude-app"]
+members = ["crates/wavedude-core", "crates/wavedude-gpu", "crates/wavedude-app"]
 
 [workspace.package]
 version = "0.1.0"

@@ -2,6 +2,7 @@
 //! a kind owns a table of parameter definitions (name, type, default, range) from which
 //! XML I/O, clamping and the property forms of the UI are all derived.
 
+use crate::model::put_i;
 use crate::xml::Node;
 use std::sync::OnceLock;
 
@@ -353,6 +354,8 @@ pub struct FilterLayer {
 #[derive(Clone, Debug)]
 pub struct Part {
     pub name: String,
+    /// Group id (0 = none): members of a group move and duplicate together.
+    pub group: i32,
     pub kind: PartKind,
     pub enabled: bool,
     pub x: i32,
@@ -392,6 +395,7 @@ impl Part {
     pub fn new(kind: PartKind, name: &str, x: i32, y: i32) -> Part {
         let mut p = Part {
             name: name.to_string(),
+            group: 0,
             kind,
             enabled: true,
             x,
@@ -427,6 +431,53 @@ impl Part {
 
     fn idx(&self, name: &str) -> Option<usize> {
         self.kind.spec().iter().position(|d| d.name == name)
+    }
+
+    /// Turns the part a quarter turn clockwise on the screen about its own position.
+    pub fn rotate_90(&mut self) {
+        self.angle = normalize_angle(self.angle + 90.0);
+    }
+
+    /// Mirrors the part left to right about the vertical line through its position.
+    pub fn flip_horizontal(&mut self) {
+        self.mirror_local_v();
+        self.angle = normalize_angle(180.0 - self.angle);
+    }
+
+    /// Mirrors the part top to bottom about the horizontal line through its position.
+    pub fn flip_vertical(&mut self) {
+        self.mirror_local_v();
+        self.angle = normalize_angle(-self.angle);
+    }
+
+    /// Mirrors what is not symmetric about the part's own u axis, in the part's own frame. A world mirror is this
+    /// followed by a change of angle: `M · R(a) = R(-a) · M` for a mirror in y, and a mirror in x is that turned by 180°.
+    fn mirror_local_v(&mut self) {
+        match self.kind {
+            PartKind::Outline => {
+                for p in &mut self.points {
+                    p.y = -p.y;
+                }
+            }
+            PartKind::Fiber => {
+                for n in &mut self.nodes {
+                    n.y = -n.y;
+                    n.in_y = -n.in_y;
+                    n.out_y = -n.out_y;
+                }
+            }
+            // a scalene triangle's apex leans towards the other end of its base
+            PartKind::Triangle => {
+                let (a, b) = (self.num("AngleA"), self.num("AngleB"));
+                self.set_num("AngleA", b);
+                self.set_num("AngleB", a);
+            }
+            PartKind::MetaPrism => {
+                let d = self.num("Deflection");
+                self.set_num("Deflection", -d);
+            }
+            _ => {}
+        }
     }
 
     /// Value of a parameter (0 when the kind has none of that name).
@@ -488,6 +539,7 @@ impl Part {
         if !self.enabled {
             n.set("Enabled", "false");
         }
+        put_i(&mut n, "Group", self.group, 0);
         n.set("X", self.x.to_string());
         n.set("Y", self.y.to_string());
         if self.angle != 0.0 {
@@ -539,6 +591,7 @@ impl Part {
             p.set_raw("Coating", 32.0);
         }
         p.enabled = n.attr("Enabled").map(parse_bool).unwrap_or(true);
+        p.group = n.attr("Group").and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
         p.x = n.attr("X").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).round() as i32;
         p.y = n.attr("Y").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).round() as i32;
         p.angle = n.attr("Angle").and_then(|s| s.parse().ok()).unwrap_or(0.0);

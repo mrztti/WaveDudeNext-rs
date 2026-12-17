@@ -1,0 +1,12 @@
+[package]
+name = "wavedude-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wavedude-core = { path = "../wavedude-core" }
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+log = "0.4"

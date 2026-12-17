@@ -24,6 +24,8 @@ impl BoxSize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
     pub name: String,
+    /// Group id (0 = none): members of a group move and duplicate together.
+    pub group: i32,
     pub active: bool,
     pub layer: ProbeLayer,
     pub measurement: Measurement,
@@ -54,6 +56,7 @@ impl Probe {
     pub fn new(name: &str, x: i32, y: i32) -> Probe {
         Probe {
             name: name.to_string(),
+            group: 0,
             active: true,
             layer: ProbeLayer::Field,
             measurement: Measurement::Amplitude,
@@ -138,6 +141,7 @@ impl Probe {
         let mut n = Node::new("Probe");
         n.set("Name", self.name.clone());
         put_b(&mut n, "Active", self.active, true);
+        put_i(&mut n, "Group", self.group, 0);
         if self.layer != d.layer {
             n.set("Layer", self.layer.name());
         }
@@ -185,6 +189,7 @@ impl Probe {
     pub fn from_xml(n: &Node) -> Probe {
         let mut p = Probe::new(&get_s(n, "Name", "Probe"), 0, 0);
         p.active = get_b(n, "Active", true);
+        p.group = get_i(n, "Group", 0).max(0);
         p.layer = n.attr("Layer").and_then(ProbeLayer::parse).unwrap_or(p.layer);
         p.measurement = n.attr("Measurement").and_then(Measurement::parse).unwrap_or(p.measurement);
         p.kind = n.attr("Kind").and_then(ProbeKind::parse).unwrap_or(p.kind);

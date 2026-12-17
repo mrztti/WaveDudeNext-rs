@@ -1,17 +1,29 @@
-use super::emitter::Emitter;
+//! The CPU wave engine, operation for operation the original `WaveSimulator` (leapfrog on a padded grid,
+//! 9-point or 4th-order Laplacian with sub-stepping, soft sources, two cascaded intensity averages, Mur edges).
+//! It is the reference the GPU engine is checked against.
+
+use super::api::{CaptureParams, Frame, ProbeSamples, WaveEngine};
+use super::emitter::{Emitter, EmitterState};
+use crate::rendering::{field_index_frame, intensity_index_frame};
 use super::scene::SceneData;
 use crate::model::EdgeMode;
 use rayon::prelude::*;
 
-const KERNEL_CORNER: f32 = 0.066;
-const KERNEL_EDGE: f32 = 0.184;
-const NEAR: f32 = 4.0 / 3.0;
-const FAR: f32 = -1.0 / 12.0;
-const CENTRE4: f32 = -5.0;
-const NINE_POINT_LAMBDA_MAX: f32 = 1.5;
-const FOURTH_ORDER_LAMBDA_MAX: f32 = 32.0 / 3.0;
-const SUB_STEP_TARGET_LIMIT: f32 = 2.0;
-const MUR_FACTOR: f32 = 0.56213877;
+pub const KERNEL_CORNER: f32 = 0.066;
+pub const KERNEL_EDGE: f32 = 0.184;
+pub const FOURTH_NEAR: f32 = 4.0 / 3.0;
+pub const FOURTH_FAR: f32 = -1.0 / 12.0;
+pub const FOURTH_CENTRE: f32 = -5.0;
+pub const FOURTH_LAMBDA_MAX: f32 = 32.0 / 3.0;
+pub const SUB_STEP_TARGET_LIMIT: f32 = 2.0;
+/// Weight of the old field value when a source value is blended in.
+pub const SOURCE_OPACITY: f32 = 0.9;
+/// The nominal source level the intensity's time constant is calibrated against.
+pub const NOMINAL_DECAY_LEVEL: f64 = 100.0;
+/// Weight of the second intensity stage in the displayed blend.
+pub const INTENSITY_BLEND: f32 = 0.5;
+/// Phase speed of the 9-point stencil for c² = 1 (the open edge is tuned to it).
+pub const MUR_FACTOR: f32 = 0.56213877;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EngineOptions {
@@ -21,55 +33,128 @@ pub struct EngineOptions {
     pub source_frequency_scale: f64,
 }
 
-/// Number of sub-steps per step that keeps the explicit scheme stable for the largest c².
+/// Number of sub-steps per step: 1 for the 9-point stencil; for the 4th-order stencil the smallest n with
+/// c²·λmax/n² ≤ 2.
 pub fn sub_steps(max_c2: f32, fourth_order: bool) -> u32 {
-    let lambda = if fourth_order { FOURTH_ORDER_LAMBDA_MAX } else { NINE_POINT_LAMBDA_MAX };
-    let n = (max_c2 * lambda / SUB_STEP_TARGET_LIMIT).max(0.0).sqrt().ceil();
+    if !fourth_order || max_c2 <= 0.0 {
+        return 1;
+    }
+    let n = (max_c2 as f64 * FOURTH_LAMBDA_MAX as f64 / SUB_STEP_TARGET_LIMIT as f64).sqrt().ceil();
     (n as u32).max(1)
+}
+
+/// The lowest source level in use (image levels first, then emitters), or the nominal level.
+pub fn lowest_source_level(levels_used: &[bool; 256], emitters: &[Emitter]) -> f64 {
+    let mut min_level = 0.0;
+    for (level, used) in levels_used.iter().enumerate().skip(1) {
+        if *used {
+            min_level = level as f64;
+            break;
+        }
+    }
+    for e in emitters {
+        if e.level > 0.0 && (min_level == 0.0 || e.level < min_level) {
+            min_level = e.level;
+        }
+    }
+    if min_level == 0.0 {
+        NOMINAL_DECAY_LEVEL
+    } else {
+        min_level
+    }
+}
+
+/// Retention factor of the intensity averages per step.
+pub fn intensity_retention(time_decay: f64, lowest_level: f64) -> f32 {
+    let tau = (time_decay * NOMINAL_DECAY_LEVEL / lowest_level).max(1.0);
+    (-1.0 / tau).exp() as f32
+}
+
+/// Per-sub-step damping and c² multiplier for a scene (shared with the GPU engine).
+/// A cell's damping per sub-step: the n-th root of the per-step factor, in double precision.
+pub fn sub_step_damping(d: f32, sub: u32) -> f32 {
+    if sub > 1 {
+        (d as f64).powf(1.0 / sub as f64) as f32
+    } else {
+        d
+    }
+}
+
+/// The c² multiplier of a sub-step.
+pub fn sub_step_mult(sub: u32) -> f32 {
+    if sub > 1 {
+        1.0 / (sub * sub) as f32
+    } else {
+        1.0
+    }
+}
+
+/// Per-sub-step damping and c² multiplier for a scene.
+pub fn sub_step_tables(scene: &SceneData, sub: u32) -> (Vec<f32>, f32) {
+    (scene.damp.iter().map(|&d| sub_step_damping(d, sub)).collect(), sub_step_mult(sub))
 }
 
 pub struct WaveSimulator {
     scene: SceneData,
     opts: EngineOptions,
     emitters: Vec<Emitter>,
+    states: Vec<EmitterState>,
     sub: u32,
     u: Vec<f32>,
     p: Vec<f32>,
     s1: Vec<f32>,
     s2: Vec<f32>,
     d_sub: Vec<f32>,
-    c2_sub: Vec<f32>,
+    mult: f32,
     alpha: f32,
+    levels_used: [bool; 256],
     step_no: u64,
+    track: bool,
+    probe_cells: Vec<usize>,
+    rec_field: Vec<f32>,
+    rec_intensity: Vec<f32>,
+    rec_steps: usize,
 }
 
 impl WaveSimulator {
     pub fn new(scene: SceneData, opts: EngineOptions, emitters: Vec<Emitter>) -> WaveSimulator {
         let n = scene.stride * scene.rows;
         let sub = sub_steps(scene.max_c2(), opts.fourth_order);
-        let d_sub = scene.damp.iter().map(|&d| d.max(0.0).powf(1.0 / sub as f32)).collect();
-        let m = 1.0 / (sub as f32 * sub as f32);
-        let c2_sub = scene.c2.iter().map(|&c| c * m).collect();
-        let lowest_level = 100.0;
-        let alpha = (-1.0 / (opts.time_decay * 100.0 / lowest_level).max(1.0)).exp() as f32;
-        WaveSimulator {
+        let (d_sub, mult) = sub_step_tables(&scene, sub);
+        let mut levels_used = [false; 256];
+        for s in scene.image_sources() {
+            levels_used[s.level as usize] = true;
+        }
+        let mut sim = WaveSimulator {
             scene,
             opts,
-            emitters,
+            emitters: vec![],
+            states: vec![],
             sub,
             u: vec![0.0; n],
             p: vec![0.0; n],
             s1: vec![0.0; n],
             s2: vec![0.0; n],
             d_sub,
-            c2_sub,
-            alpha,
+            mult,
+            alpha: 0.0,
+            levels_used,
             step_no: 0,
-        }
+            track: true,
+            probe_cells: Vec::new(),
+            rec_field: Vec::new(),
+            rec_intensity: Vec::new(),
+            rec_steps: 0,
+        };
+        sim.set_emitters(emitters);
+        sim
     }
 
     pub fn scene(&self) -> &SceneData {
         &self.scene
+    }
+    pub fn options(&self) -> EngineOptions {
+        self.opts
     }
     pub fn steps_done(&self) -> u64 {
         self.step_no
@@ -83,17 +168,28 @@ impl WaveSimulator {
     pub fn height(&self) -> usize {
         self.scene.height
     }
+    pub fn intensity_alpha(&self) -> f32 {
+        self.alpha
+    }
+    pub fn emitters(&self) -> &[Emitter] {
+        &self.emitters
+    }
 
     pub fn reset(&mut self) {
         self.u.fill(0.0);
         self.p.fill(0.0);
         self.s1.fill(0.0);
         self.s2.fill(0.0);
+        self.states = self.emitters.iter().map(|e| e.initial_state()).collect();
         self.step_no = 0;
     }
 
+    /// Installs the emitters (those outside the canvas are dropped) and re-derives the intensity constant.
     pub fn set_emitters(&mut self, e: Vec<Emitter>) {
-        self.emitters = e;
+        let (w, h) = (self.scene.width, self.scene.height);
+        self.emitters = e.into_iter().filter(|e| e.x < w && e.y < h).collect();
+        self.states = self.emitters.iter().map(|e| e.initial_state()).collect();
+        self.alpha = intensity_retention(self.opts.time_decay, lowest_source_level(&self.levels_used, &self.emitters));
     }
 
     pub fn field_at(&self, x: i32, y: i32) -> f32 {
@@ -103,7 +199,7 @@ impl WaveSimulator {
     /// The displayed intensity: the two exponential averages blended, times the scale.
     pub fn intensity_at(&self, x: i32, y: i32) -> f32 {
         let i = self.scene.index(x, y);
-        (self.s1[i] * 0.5 + self.s2[i] * 0.5) * self.opts.intensity_scale as f32
+        (self.s1[i] * (1.0 - INTENSITY_BLEND) + self.s2[i] * INTENSITY_BLEND) * self.opts.intensity_scale as f32
     }
 
     /// Copies the canvas part of the field into `out` (row-major, width × height).
@@ -121,7 +217,7 @@ impl WaveSimulator {
         for y in 0..h {
             let a = self.scene.index(0, y as i32);
             for x in 0..w {
-                out[y * w + x] = (self.s1[a + x] * 0.5 + self.s2[a + x] * 0.5) * k;
+                out[y * w + x] = (self.s1[a + x] * (1.0 - INTENSITY_BLEND) + self.s2[a + x] * INTENSITY_BLEND) * k;
             }
         }
     }
@@ -132,63 +228,77 @@ impl WaveSimulator {
 
     pub fn step(&mut self) {
         self.apply_sources();
-        for s in 0..self.sub {
-            self.advance();
-            if s + 1 == self.sub {
-                self.update_intensity();
-            }
+        for s in 1..=self.sub {
+            self.advance(s == self.sub);
         }
         self.step_no += 1;
+        self.record_probes();
     }
 
     fn apply_sources(&mut self) {
         let t = self.step_no as f64;
         let scale = self.opts.source_frequency_scale;
-        for e in &self.emitters {
-            if let Some(v) = e.drive(t, scale) {
-                let i = self.scene.index(e.x as i32, e.y as i32);
-                self.u[i] = self.u[i] * 0.9 + v as f32 * 0.1;
+        let blend = 1.0 - SOURCE_OPACITY;
+        if !self.scene.image_sources().is_empty() {
+            let mut level_value = [0f32; 256];
+            for level in 1..256 {
+                if self.levels_used[level] {
+                    let f = level as f64 / 255.0 * 0.5 * scale;
+                    level_value[level] = ((f * t).sin() * self.scene.image_scale) as f32;
+                }
+            }
+            for s in self.scene.image_sources() {
+                let i = self.scene.index(s.x as i32, s.y as i32);
+                self.u[i] = self.u[i] * SOURCE_OPACITY + level_value[s.level as usize] * blend;
             }
         }
-        let t32 = t;
-        for s in self.scene.image_sources() {
-            let w = s.level as f64 / 255.0 * 0.5 * scale;
-            let v = (w * t32).sin() * self.scene.image_scale.min(1.0).max(0.0).max(1e-9);
-            let i = self.scene.index(s.x as i32, s.y as i32);
-            self.u[i] = self.u[i] * 0.9 + v as f32 * 0.1;
+        for (e, st) in self.emitters.iter().zip(self.states.iter_mut()) {
+            if let Some(v) = e.drive(st, t, scale) {
+                let i = self.scene.index(e.x as i32, e.y as i32);
+                self.u[i] = self.u[i] * SOURCE_OPACITY + v * blend;
+            }
         }
     }
 
-    fn advance(&mut self) {
+    fn advance(&mut self, last: bool) {
         let stride = self.scene.stride;
         let rows = self.scene.rows;
         let gw = stride - 2;
         let gh = rows - 2;
         let fourth = self.opts.fourth_order;
-        let u = &self.u;
-        let d = &self.d_sub;
-        let c2 = &self.c2_sub;
+        let (u, d, c2, mult) = (&self.u, &self.d_sub, &self.scene.c2, self.mult);
+        let alpha = self.alpha;
+        let beta = 1.0 - alpha;
+        let track = self.track;
         self.p
             .par_chunks_mut(stride)
+            .zip(self.s1.par_chunks_mut(stride))
+            .zip(self.s2.par_chunks_mut(stride))
             .enumerate()
             .skip(1)
             .take(gh)
-            .for_each(|(y, prow)| {
+            .for_each(|(y, ((prow, s1row), s2row))| {
                 let base = y * stride;
-                let use4_row = y >= 2 && y + 3 <= rows;
+                let row_allows4 = fourth && y >= 2 && y + 3 <= rows;
                 for x in 1..=gw {
                     let i = base + x;
                     let c = u[i];
-                    let lap = if fourth && use4_row && x >= 2 && x + 3 <= stride {
-                        NEAR * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
-                            + FAR * (u[i - 2] + u[i + 2] + u[i - 2 * stride] + u[i + 2 * stride])
-                            + CENTRE4 * c
+                    let lap = if row_allows4 && x >= 2 && x + 3 <= stride {
+                        FOURTH_FAR * (u[i - 2] + u[i + 2] + u[i - 2 * stride] + u[i + 2 * stride])
+                            + FOURTH_NEAR * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
+                            + FOURTH_CENTRE * c
                     } else {
                         KERNEL_CORNER * (u[i - stride - 1] + u[i - stride + 1] + u[i + stride - 1] + u[i + stride + 1])
                             + KERNEL_EDGE * (u[i - 1] + u[i + 1] + u[i - stride] + u[i + stride])
                             - c
                     };
-                    prow[x] = c + (c - prow[x]) * d[i] + lap * c2[i];
+                    let next = c + (c - prow[x]) * d[i] + lap * c2[i] * mult;
+                    prow[x] = next;
+                    if last && track {
+                        let a = s1row[x] * alpha + next * next * beta;
+                        s1row[x] = a;
+                        s2row[x] = s2row[x] * alpha + a * beta;
+                    }
                 }
             });
         if self.scene.edges == EdgeMode::Open {
@@ -200,37 +310,122 @@ impl WaveSimulator {
     /// Mur's first-order absorbing condition on the one-cell ring.
     fn absorb_ring(&mut self, gw: usize, gh: usize) {
         let stride = self.scene.stride;
-        let rows = self.scene.rows;
-        let mut set = |rx: usize, ry: usize| {
-            let ix = rx.clamp(1, gw);
-            let iy = ry.clamp(1, gh);
-            let inner = iy * stride + ix;
-            let ring = ry * stride + rx;
-            let s = (self.c2_sub[inner]).sqrt() * MUR_FACTOR;
+        let mult = self.mult;
+        let (c2, u) = (&self.scene.c2, &self.u);
+        let p = &mut self.p;
+        let mut set = |ring: usize, inner: usize| {
+            let s = (c2[inner] * mult).sqrt() * MUR_FACTOR;
             let k = (s - 1.0) / (s + 1.0);
-            self.p[ring] = self.u[inner] + k * (self.p[inner] - self.u[ring]);
+            p[ring] = u[inner] + k * (p[inner] - u[ring]);
         };
-        for x in 0..stride {
-            set(x, 0);
-            set(x, rows - 1);
+        for x in 0..=gw + 1 {
+            let ix = x.clamp(1, gw);
+            set(x, stride + ix);
+            set((gh + 1) * stride + x, gh * stride + ix);
         }
-        for y in 1..rows - 1 {
-            set(0, y);
-            set(stride - 1, y);
+        for y in 1..=gh {
+            set(y * stride, y * stride + 1);
+            set(y * stride + gw + 1, y * stride + gw);
         }
+    }
+}
+
+impl WaveSimulator {
+    /// Switches the intensity averages on or off (they are only needed for intensity pictures and probes).
+    pub fn set_track_intensity(&mut self, track: bool) {
+        self.track = track;
     }
 
-    fn update_intensity(&mut self) {
-        let a = self.alpha;
-        let b = 1.0 - a;
-        let u = &self.u;
-        self.s1
-            .par_iter_mut()
-            .zip(self.s2.par_iter_mut())
-            .zip(u.par_iter())
-            .for_each(|((s1, s2), &v)| {
-                *s1 = *s1 * a + v * v * b;
-                *s2 = *s2 * a + *s1 * b;
-            });
+    fn record_probes(&mut self) {
+        if self.probe_cells.is_empty() {
+            return;
+        }
+        let k = self.opts.intensity_scale as f32;
+        for &i in &self.probe_cells {
+            self.rec_field.push(self.u[i]);
+        }
+        if self.track {
+            for &i in &self.probe_cells {
+                self.rec_intensity.push((self.s1[i] * (1.0 - INTENSITY_BLEND) + self.s2[i] * INTENSITY_BLEND) * k);
+            }
+        }
+        self.rec_steps += 1;
     }
+}
+
+impl WaveEngine for WaveSimulator {
+    fn describe(&self) -> String {
+        format!("CPU ({} threads)", rayon::current_num_threads())
+    }
+    fn step(&mut self) {
+        WaveSimulator::step(self);
+    }
+    fn steps_done(&self) -> u64 {
+        self.step_no
+    }
+    fn set_probe_pixels(&mut self, pixels: &[(i32, i32)]) {
+        self.probe_cells = pixels.iter().map(|&(x, y)| self.scene.index(x, y)).collect();
+        self.rec_field.clear();
+        self.rec_intensity.clear();
+        self.rec_steps = 0;
+    }
+    fn drain_probes(&mut self) -> ProbeSamples {
+        let s = ProbeSamples {
+            pixels: self.probe_cells.len(),
+            steps: self.rec_steps,
+            field: std::mem::take(&mut self.rec_field),
+            intensity: std::mem::take(&mut self.rec_intensity),
+        };
+        self.rec_steps = 0;
+        s
+    }
+    fn copy_planes(&mut self, field: Option<&mut [f32]>, intensity: Option<&mut [f32]>) {
+        if let Some(f) = field {
+            self.copy_field(f);
+        }
+        if let Some(i) = intensity {
+            self.copy_intensity(i);
+        }
+    }
+    fn capture(&mut self, p: &CaptureParams) -> Frame {
+        let (w, h) = (self.scene.width, self.scene.height);
+        let d = p.divisor.max(1);
+        let (ow, oh) = ((w + d - 1) / d, (h + d - 1) / d);
+        let mut f = vec![0.0f32; w * h];
+        self.copy_field(&mut f);
+        let mut field = vec![0u8; ow * oh];
+        let fb = p.field_brightness;
+        reduce(&f, w, h, d, ow, &mut field, |v| field_index_frame(v, fb));
+        let intensity = (p.with_intensity && self.track).then(|| {
+            let mut i = vec![0.0f32; w * h];
+            self.copy_intensity(&mut i);
+            let mut out = vec![0u8; ow * oh];
+            let ib = p.intensity_brightness;
+            reduce(&i, w, h, d, ow, &mut out, |v| intensity_index_frame(v, ib));
+            out
+        });
+        Frame { step: self.step_no.saturating_sub(1) as usize, field, intensity }
+    }
+}
+
+/// Block means (clipped at the right and bottom edges) of a plane, each converted to a palette index.
+fn reduce(src: &[f32], w: usize, h: usize, d: usize, ow: usize, out: &mut [u8], index: impl Fn(f32) -> u8 + Sync) {
+    out.par_chunks_mut(ow).enumerate().for_each(|(oy, row)| {
+        for (ox, o) in row.iter_mut().enumerate() {
+            let v = if d == 1 {
+                src[oy * w + ox]
+            } else {
+                let (y0, y1) = (oy * d, (oy * d + d).min(h));
+                let (x0, x1) = (ox * d, (ox * d + d).min(w));
+                let mut s = 0.0f32;
+                for cy in y0..y1 {
+                    for cx in x0..x1 {
+                        s += src[cy * w + cx];
+                    }
+                }
+                s / ((y1 - y0) * (x1 - x0)) as f32
+            };
+            *o = index(v);
+        }
+    });
 }
