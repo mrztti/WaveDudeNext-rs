@@ -23,13 +23,13 @@ The simulator is rewritten in Rust, with the same numerics (still undergoing rev
 | `wavedude-gpu`  | wgpu compute engine                                                  |
 | `wavedude-app`  | egui/eframe application                                              |
 
-The Rust workspace is in [`WaveDudeNext-rs/`](WaveDudeNext-rs). The original C# sources stay in the repository for reference and easier fork sync for now.
+The Rust workspace is in [`WaveDudeNext-rs/`](WaveDudeNext-rs). Keeping the original C# sources in the repository for reference and easier fork sync for now (might delete later).
 
 Some new example projects are in [`WaveDudeNext-rs/examples`](WaveDudeNext-rs/examples).
 
 ## Install and build
 
-You need the [Rust toolchain](https://rustup.rs) (stable, 2021 edition) and a GPU with Metal, Vulkan or DirectX 12 support. Without a usable GPU the simulation falls back to the CPU engine which can be significantly slower.
+You need the [Rust toolchain](https://rustup.rs) and optionally a GPU with Metal, Vulkan or DirectX 12 support. Without a usable GPU the simulation falls back to the CPU engine which can be significantly slower.
 
 | Platform    | Requirements                                                                                                                                                                                                                      |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -87,9 +87,9 @@ Drag the bundle into `/Applications` to install it.
 - **Fibre editing**: add or remove nodes from the properties form or the context menu
 
 - **New examples**: ring latch, half adder and full adder (36 to 38)
-  <p align="center">
-    <img src="Assets/rs/XOR.png" width="100%" alt="An optical XOR gate, simulated">
-  </p>
+    <p align="center">
+      <img src="Assets/rs/XOR.png" width="100%" alt="An optical XOR gate, simulated">
+    </p>
 
 - **Persistent settings** and recent files in the app data folder
 - **macOS app bundle** with a proper icon
