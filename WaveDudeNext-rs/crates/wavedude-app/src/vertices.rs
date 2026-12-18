@@ -86,7 +86,7 @@ pub fn list(p: &Part) -> Vec<Vertex> {
                 out.push(corner(k, (r * a.cos(), r * a.sin())));
             }
         }
-        PartKind::Rectangle | PartKind::GrinLens | PartKind::Absorber => {
+        PartKind::Rectangle | PartKind::GrinLens | PartKind::Absorber | PartKind::Amplifier => {
             let (hl, hw) = (
                 p.num("Length") / 2.0,
                 if p.kind == PartKind::GrinLens {
@@ -220,7 +220,7 @@ fn drag_corner(p: &mut Part, index: usize, (u, v): (f64, f64), target: (f64, f64
                 p.set_num("Width", 2.0 * v.abs());
             }
         }
-        PartKind::Absorber => {
+        PartKind::Absorber | PartKind::Amplifier => {
             p.set_num("Length", 2.0 * u.abs());
             p.set_num("Width", 2.0 * v.abs());
         }

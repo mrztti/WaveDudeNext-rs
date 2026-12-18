@@ -15,6 +15,7 @@ use wavedude_core::rendering::ColorLut;
 use wavedude_core::runs::*;
 use wavedude_gpu::GpuContext;
 
+use crate::design::{Design, Editing};
 use crate::props::{self, Sel};
 
 /// Length in cells of the arrow that shows and turns a laser's direction.
@@ -210,6 +211,13 @@ pub struct WaveApp {
     pub show_log: bool,
     pub view: View,
     pub ctx: eframe::egui::Context,
+    pub design: Design,
+    /// The blocks saved in the application data folder: name and file text.
+    pub library: Vec<(String, String)>,
+    /// The settings as last written, to write them again only when they change.
+    pub settings_written: String,
+    /// Blocks opened for editing, the innermost last.
+    pub editing: Vec<Editing>,
     /// Bumped whenever the form must re-read the project (undo, drags, structural edits).
     pub form_version: u64,
     /// A preparation (scene, outline, run spec) asked for and not started: whether the scene is composed again.
@@ -290,6 +298,10 @@ impl WaveApp {
             show_log: false,
             view: View::default(),
             ctx,
+            design: Design::default(),
+            library: Vec::new(),
+            settings_written: String::new(),
+            editing: Vec::new(),
             form_version: 0,
             prepare_wanted: None,
             prepare_busy: Arc::new(AtomicBool::new(false)),
@@ -384,24 +396,28 @@ impl WaveApp {
         self.request_prepare(false);
     }
 
-    fn request_prepare(&mut self, recompose: bool) {
-        // what is running now belongs to the project as it was
+    /// Stops the run, the frame being computed and playback.
+    pub fn stop_work(&mut self) {
         if let Some(r) = &self.run {
             r.stop();
         }
         self.run_stale = true;
-        // ... and so does any frame that is being computed, and playback: nothing of the old project is worth finishing
         self.scratch_cancel.store(true, Ordering::Relaxed);
         self.scratch_gen += 1;
         self.computing = false;
         self.playing = false;
+    }
+
+    fn request_prepare(&mut self, recompose: bool) {
+        // nothing of the old project is worth finishing
+        self.stop_work();
         self.prepare_wanted = Some(self.prepare_wanted.unwrap_or(false) || recompose);
         self.ctx.request_repaint();
     }
 
     /// Whether a preparation is waiting or under way.
     pub fn preparing(&self) -> bool {
-        self.prepare_wanted.is_some() || self.prepare_busy.load(Ordering::Relaxed)
+        !self.design.on && (self.prepare_wanted.is_some() || self.prepare_busy.load(Ordering::Relaxed))
     }
 
     /// Starts the wanted preparation when none is under way, and takes in a finished one.
@@ -413,6 +429,10 @@ impl WaveApp {
             None => {}
         }
         if self.prepare_busy.load(Ordering::Relaxed) {
+            return;
+        }
+        // the design view computes nothing; what was asked for waits until it is left
+        if self.design.on {
             return;
         }
         let Some(recompose) = self.prepare_wanted.take() else {
@@ -444,7 +464,7 @@ impl WaveApp {
                     (pixels, outline)
                 };
                 let quality = if auto {
-                    pick_quality(&project, &pixels, budget)
+                    pick_quality(&project.flattened(), &pixels, budget)
                 } else {
                     quality
                 };
@@ -934,6 +954,26 @@ impl WaveApp {
         self.restore(&next);
     }
 
+    pub fn push_undo(&mut self, before: String) {
+        self.undo.push(before);
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.last_edit = None;
+        self.dirty = true;
+    }
+
+    /// Sets the undo history aside (a block being edited has its own).
+    pub fn take_history(&mut self) -> (Vec<String>, Vec<String>) {
+        self.last_edit = None;
+        (std::mem::take(&mut self.undo), std::mem::take(&mut self.redo))
+    }
+
+    pub fn put_history(&mut self, undo: Vec<String>, redo: Vec<String>) {
+        (self.undo, self.redo, self.last_edit) = (undo, redo, None);
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -947,6 +987,7 @@ impl WaveApp {
             Ok(p) => {
                 self.project = p;
                 self.clamp_selection();
+                self.prune_picks();
                 self.dirty = true;
                 self.form_version += 1;
                 self.last_edit = None;
@@ -963,6 +1004,9 @@ impl WaveApp {
             Sel::Part(i) => i < p.parts.len(),
             Sel::Probe(i) => i < p.probes.len(),
             Sel::Scheme(i) => i < p.color_schemes.len(),
+            Sel::Instance(i) => i < p.instances.len(),
+            Sel::Wire(i) => i < p.wires.len(),
+            Sel::Block(i) => i < p.components.len(),
             _ => true,
         };
         if !ok {
@@ -1001,6 +1045,20 @@ impl WaveApp {
             self.undo.push(before);
             if self.undo.len() > 200 {
                 self.undo.remove(0);
+            }
+        }
+        // wires and instances refer to parts and blocks by name
+        if key == "Name" {
+            match sel {
+                Sel::Part(i) => {
+                    let (old, new) = (self.project.parts[i].name.clone(), p.parts[i].name.clone());
+                    p.rename_in_wires(&old, &new);
+                }
+                Sel::Instance(i) => {
+                    let (old, new) = (self.project.instances[i].name.clone(), p.instances[i].name.clone());
+                    p.rename_in_wires(&old, &new);
+                }
+                _ => {}
             }
         }
         self.redo.clear();
@@ -1277,6 +1335,7 @@ impl WaveApp {
             Sel::Part(i) if i < self.project.parts.len() => {
                 self.snapshot();
                 self.project.parts.remove(i);
+                self.project.prune_wires();
                 self.sel = Sel::after_removal(Sel::Part, i, self.project.parts.len());
                 self.rebuild();
             }
@@ -1285,6 +1344,28 @@ impl WaveApp {
                 self.project.probes.remove(i);
                 self.sel = Sel::after_removal(Sel::Probe, i, self.project.probes.len());
                 self.new_spec();
+            }
+            Sel::Instance(i) if i < self.project.instances.len() => {
+                self.snapshot();
+                self.project.instances.remove(i);
+                self.project.prune_wires();
+                self.sel = Sel::after_removal(Sel::Instance, i, self.project.instances.len());
+                self.rebuild();
+            }
+            Sel::Wire(i) if i < self.project.wires.len() => {
+                self.snapshot();
+                self.project.wires.remove(i);
+                self.sel = Sel::after_removal(Sel::Wire, i, self.project.wires.len());
+                self.rebuild();
+            }
+            Sel::Block(i) if i < self.project.components.len() => {
+                let before = self.project.save_string();
+                if self.project.remove_component(i) {
+                    self.push_undo(before);
+                    self.sel = Sel::Project;
+                } else {
+                    self.say("This block is in use; remove its instances first");
+                }
             }
             Sel::Scheme(i) if i < self.project.color_schemes.len() => {
                 self.snapshot();
@@ -1532,6 +1613,8 @@ impl WaveApp {
     }
 
     pub fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
+        self.editing.clear();
+        self.design.picks.clear();
         self.multi.clear();
         self.project = p;
         self.path = path;
@@ -1573,6 +1656,10 @@ impl WaveApp {
     }
 
     pub fn save_to(&mut self, path: PathBuf) {
+        // a block open for editing is written back first
+        while !self.editing.is_empty() {
+            self.finish_block();
+        }
         match self.project.save(&path) {
             Ok(()) => {
                 self.say(format!("Saved {}", path.display()));

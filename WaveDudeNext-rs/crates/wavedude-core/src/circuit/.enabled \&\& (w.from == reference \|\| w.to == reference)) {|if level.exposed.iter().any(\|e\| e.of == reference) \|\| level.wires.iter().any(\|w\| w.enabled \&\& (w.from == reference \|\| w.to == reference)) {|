@@ -1,0 +1,1 @@
+        w|w| w.enabled && (w.from == reference || w.to == reference)) {

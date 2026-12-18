@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Version="4" Seed="7">
+  <Description>A one-bit optical memory from a strongly nonlinear Kerr ring (the Ring latch block) and a set laser (the Laser input block). The ring is pumped all along. The set pulse (steps 8000 to 11000) switches the drop port q on, and it stays on after the pulse. The pause of the pump (steps 28000 to 32000) resets it. Run to the end and read the Q graph: low, set, held, reset. The frequency and pump power sit in a narrow window, so changing them can stop the latching.</Description>
+  <Scene Width="1100" Height="360" DampingEdge="-48" RefractiveIndex="1.45" />
+  <Simulation Steps="40000" VisualizeEvery="50" />
+  <Display>
+    <Field ColorScheme="Default field" BlackLevel="-0.05" />
+    <Intensity ColorScheme="Default intensity" />
+    <Video />
+  </Display>
+  <Block Name="Ring latch" Description="A bistable Kerr ring: light on set switches q on, and it stays on until the pump pauses (reset: give Pump a schedule with a gap of 4000 steps). Feed set at level 105.51, laser power 3 to 6, for 3000 steps. Ports: q, thru (the other bus, state not measured there), set." AnchorX="320" AnchorY="80">
+    <Source Name="Pump" X="145" Y="147" Frequency="105.51">
+      <Laser Width="10" Power="0.52" />
+    </Source>
+    <KerrRing Name="Ring" X="320" Y="80" CoreWidth="5" CladdingThickness="0" Gap="2" BusLength="400" Nonlinearity="6" />
+    <Fiber Name="Feed" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="147" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="121" Y="147" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Out" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="13" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="121" Y="13" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Set in" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="519" Y="13" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="640" Y="13" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Thru" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="519" Y="147" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="640" Y="147" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Absorber Name="Back" X="42" Y="147" Angle="180" Width="34" />
+    <Port Name="q" Of="Out.a" Terminate="true" />
+    <Port Name="thru" Of="Thru.b" Terminate="true" />
+    <Port Name="set" Of="Set in.b" Terminate="true" />
+  </Block>
+  <Block Name="Laser input" Description="A laser in a single-mode guide. Port: out." AnchorX="170" AnchorY="17">
+    <Source Name="Laser" X="145" Y="17" Frequency="104.65">
+      <Laser Width="10" />
+    </Source>
+    <Fiber Name="Feed" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="170" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Absorber Name="Back" X="42" Y="17" Angle="180" Width="34" />
+    <Port Name="out" Of="Feed.b" />
+  </Block>
+  <Probe Name="Q" AX="160" AY="113" BoxX="100" BoxY="60" />
+  <Instance Name="Ring latch 1" Block="Ring latch" X="400" Y="180">
+    <Set Target="Pump" Key="Schedule" Value="0-28000,32000-" />
+  </Instance>
+  <Instance Name="Laser input 1" Block="Laser input" X="850" Y="113" Angle="180">
+    <Set Target="Laser" Key="Frequency" Value="105.51" />
+    <Set Target="Laser" Key="Laser.Power" Value="4" />
+    <Set Target="Laser" Key="Schedule" Value="8000-11000" />
+  </Instance>
+  <Wire Name="Wire 1" From="Laser input 1.out" To="Ring latch 1.set" />
+</Project>

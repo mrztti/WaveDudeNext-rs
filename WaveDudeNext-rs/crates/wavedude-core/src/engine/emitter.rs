@@ -1,11 +1,13 @@
 //! Object-source emitters, as the original engine drives them (`Emitter.cs`, `WaveSimulator.ApplySources`).
 
-use crate::model::{ElementSpec, Laser, Project, PulseShape, Source, SourceMode};
+use crate::model::{parse_schedule, ElementSpec, Laser, Project, PulseShape, Source, SourceMode};
 use crate::pcg32::{stable_hash, Pcg32};
 use std::collections::HashSet;
 
 /// Steps over which a detached emitter fades out linearly before it stops driving the field.
 pub const DETACH_RAMP: f64 = 30.0;
+/// Steps over which a scheduled emitter rises and falls.
+pub const GATE_RAMP: f64 = 40.0;
 /// Width in cycles of the smoothed square's edges.
 const EDGE_WIDTH: f64 = 0.35;
 /// Upper bound on the periods the randomised off-width advances at once.
@@ -34,6 +36,8 @@ pub struct Emitter {
     /// Spread of the per-period redraw; 0 keeps `off_width` for the whole run.
     pub randomize: f64,
     pub detach_after: i32,
+    /// Step ranges during which the emitter is on; empty means always.
+    pub gates: Vec<(f64, f64)>,
     /// Non-zero start of the xorshift32 generator used for the redraws.
     pub seed: u32,
     /// Add the drive to the field instead of blending it in. Such a source is transparent to passing waves, which a
@@ -71,6 +75,7 @@ impl Emitter {
             off_base: 10.0,
             randomize: 0.0,
             detach_after: -1,
+            gates: Vec::new(),
             seed: 1,
             additive: false,
         }
@@ -166,6 +171,19 @@ impl Emitter {
         self.pulse_envelope(pos, off, first)
     }
 
+    /// 0..1: how far a scheduled emitter is switched on at step `t`. It rises after the start of a range and falls
+    /// after its end, along half a cosine.
+    pub fn gate_level(&self, t: f64) -> f64 {
+        let ease = |x: f64| 0.5 - 0.5 * (std::f64::consts::PI * x.clamp(0.0, 1.0)).cos();
+        self.gates
+            .iter()
+            .map(|&(a, b)| {
+                let rise = if a <= 0.0 { 1.0 } else { ease((t - a) / GATE_RAMP) };
+                rise * (1.0 - ease((t - b) / GATE_RAMP))
+            })
+            .fold(0.0, f64::max)
+    }
+
     /// The value this emitter blends into the field at step `t`, or None once it has detached.
     /// Evaluated in double precision and rounded to a float, as the CPU engine does.
     pub fn drive(&self, st: &mut EmitterState, t: f64, freq_scale: f64) -> Option<f32> {
@@ -178,6 +196,13 @@ impl Emitter {
             if since > 0.0 {
                 fade = (1.0 - since / DETACH_RAMP) as f32;
             }
+        }
+        if !self.gates.is_empty() {
+            let level = self.gate_level(t);
+            if level <= 0.0 {
+                return None;
+            }
+            fade *= level as f32;
         }
         let freq = self.omega(freq_scale);
         let mut envelope = 1.0;
@@ -228,6 +253,7 @@ fn from_element(s: &Source, e: &ElementSpec, rng: &mut Pcg32) -> Emitter {
         off_base: s.off_width.floor(),
         randomize: s.array.random_off_width.floor(),
         detach_after: s.detach_after,
+        gates: parse_schedule(&s.schedule),
         seed,
         additive: false,
     }
@@ -268,6 +294,7 @@ fn laser_emitters(p: &Project, s: &Source, l: &Laser, out: &mut Vec<Emitter>) {
     let mut used = HashSet::new();
     let half = l.width.ceil();
     let first = out.len();
+    let gates = parse_schedule(&s.schedule);
     for row in rows {
         let along = row * wavelength;
         let mut t = -half;
@@ -294,6 +321,7 @@ fn laser_emitters(p: &Project, s: &Source, l: &Laser, out: &mut Vec<Emitter>) {
             e.off_width = s.off_width.floor();
             e.off_base = e.off_width;
             e.detach_after = s.detach_after;
+            e.gates = gates.clone();
             e.additive = true;
             out.push(e);
         }

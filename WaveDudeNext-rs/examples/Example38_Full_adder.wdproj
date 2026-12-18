@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Version="4" Seed="1966418616">
+  <Description>A full adder: three bits of light added, sum = a XOR b XOR cin and cout = majority of the three. Two half adders turned upside down, an OR coupler for their carries and an amplifier after each stage that loses light (the long straight sections with the arrow: they give about 0.5 dB per 100 cells and need no pump). Inputs a, b and cin come in at the left; sum and cout leave at the right. The lasers are set to a = 1, b = 0, cin = 1: tick the Enabled box of each Laser input block to change them (b and cin sit at phase 12.6°). The light needs about 14000 steps to cross the circuit, so read the two graphs at the end of the 30000 steps; sum should stay dark here and cout light up. The amplifiers ring up in runs much longer than 25000 steps. Known limit: the first stage's sum has the sign of whichever input lit it, so one cancellation phase cannot serve both: the row a = 0, b = 1, cin = 1 gives a lit sum (0.24) where 0 is right, the other seven rows are right (carry contrast only 1.6 to 4).</Description>
+  <Scene Width="7700" Height="1100" DampingEdge="-48" RefractiveIndex="1.45" />
+  <Simulation Steps="30000" VisualizeEvery="100" />
+  <Display>
+    <Field ColorScheme="Default field" BlackLevel="-0.05" />
+    <Intensity ColorScheme="Default intensity" />
+    <Video />
+  </Display>
+  <Probe Name="Sum" AX="7195" AY="860" BoxX="6700" BoxY="880" />
+  <Probe Name="Cout" AX="7195" AY="500" BoxX="6700" BoxY="300" />
+  <Block Name="Laser input" Description="A laser in a single-mode guide. Port: out." AnchorX="170" AnchorY="17">
+    <Source Name="Laser" X="145" Y="17" Frequency="104.65">
+      <Laser Width="10" />
+    </Source>
+    <Fiber Name="Feed" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="170" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Absorber Name="Back" X="42" Y="17" Angle="180" Width="34" />
+    <Port Name="out" Of="Feed.b" />
+  </Block>
+  <Block Name="Output" Description="A guide end that swallows the light. Port: in." AnchorY="17">
+    <Fiber Name="End" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="60" Y="17" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Port Name="in" Of="End.a" />
+    <Port Name="end" Of="End.b" Terminate="true" />
+  </Block>
+  <Block Name="OR coupler" Description="Coupled guides: q is lit when a or b is. Feed b a quarter wave late (phase -90°), at level 104.65. Ports: a, b, q, spare." AnchorX="237" AnchorY="50">
+    <Fiber Name="Arm A" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="0" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="150" Y="0" InX="0" InY="0" OutX="50" OutY="0" />
+      <Node X="250" Y="46" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+      <Node X="275" Y="46" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+      <Node X="375" Y="0" InX="-50" InY="0" OutX="0" OutY="0" />
+      <Node X="475" Y="0" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Arm B" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="0" Y="100" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="150" Y="100" InX="0" InY="0" OutX="50" OutY="0" />
+      <Node X="250" Y="54" InX="-50" InY="0" OutX="8.333333333333334" OutY="0" />
+      <Node X="275" Y="54" InX="-8.333333333333334" InY="0" OutX="50" OutY="0" />
+      <Node X="375" Y="100" InX="-50" InY="0" OutX="0" OutY="0" />
+      <Node X="475" Y="100" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Port Name="a" Of="Arm A.a" />
+    <Port Name="b" Of="Arm B.a" />
+    <Port Name="q" Of="Arm B.b" />
+    <Port Name="spare" Of="Arm A.b" Terminate="true" />
+  </Block>
+  <Block Name="Half adder" Description="Adds two bits of light: sum = a XOR b, carry = a AND b. Feed a and b at level 105.51 with laser power 4, b at phase 12.6°, through wires of equal length. Ports: a and b come in at the left, sum and carry leave at the right." AnchorX="700" AnchorY="200">
+    <Fiber Name="Feed A" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="180" Y="120" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="260" Y="120" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Feed B" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="180" Y="280" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="260" Y="280" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="A sum" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="260" Y="120" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="480" Y="40" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="700" Y="90" InX="-90" InY="0" OutX="90" OutY="0" />
+    </Fiber>
+    <Fiber Name="B sum" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="260" Y="280" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="700" Y="90" InX="-190" InY="0" OutX="190" OutY="0" />
+    </Fiber>
+    <Fiber Name="A carry" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="260" Y="120" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="700" Y="310" InX="-190" InY="0" OutX="190" OutY="0" />
+    </Fiber>
+    <Fiber Name="B carry" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="260" Y="280" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="480" Y="355.5" InX="-90" InY="0" OutX="90" OutY="0" />
+      <Node X="700" Y="310" InX="-90" InY="0" OutX="90" OutY="0" />
+    </Fiber>
+    <Fiber Name="Sum out" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="700" Y="90" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="1700" Y="90" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Carry in" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="700" Y="310" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="900" Y="310" InX="-100" InY="0" OutX="100" OutY="0" />
+      <Node X="1100" Y="420" InX="-150" InY="0" OutX="150" OutY="0" />
+      <Node X="1600" Y="365" InX="0" InY="55" OutX="0" OutY="-55" />
+      <Node X="1500" Y="310" InX="55" InY="0" OutX="-55" OutY="0" />
+    </Fiber>
+    <Fiber Name="Carry out" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="1500" Y="176" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="1700" Y="176" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="Spare end" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="1040" Y="310" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="1101" Y="310" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Absorber Name="Spare back" X="1082" Y="310" Angle="180" Width="34" />
+    <KerrRing Name="Ring" X="1300" Y="243" CoreWidth="5" CladdingThickness="0" Gap="2" BusLength="400" Nonlinearity="0.5" />
+    <Absorber Name="Wall" X="1220" Y="133" Length="1000" Width="56" />
+    <Port Name="a" Of="Feed A.a" Terminate="true" />
+    <Port Name="b" Of="Feed B.a" Terminate="true" />
+    <Port Name="sum" Of="Sum out.b" Terminate="true" />
+    <Port Name="carry" Of="Carry out.b" Terminate="true" />
+  </Block>
+  <Block Name="Full adder" Description="Adds three bits of light: sum = a XOR b XOR cin, cout = majority(a, b, cin). All three inputs at level 105.51 with laser power 4; b and cin at phase 12.6°, a at 0 (cin meets the first stage's sum in the second half adder, and the 12.6° puts the two in step there). An amplifier after each stage restores the level the next stage takes in; no pump is needed, but the amplifiers ring up in runs much longer than 25000 steps. Inputs a, b, cin on the left, sum and cout on the right." AnchorX="180" AnchorY="300">
+    <Fiber Name="S1 amp" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="1740" Y="410" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="3220" Y="410" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Amplifier Name="S1 amp gain" X="2480" Y="410" Length="1400" Gain="7" />
+    <Fiber Name="Cin feed" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="180" Y="680" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="3370" Y="680" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="C1 route" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="1760" Y="324" InX="-80" InY="0" OutX="80" OutY="0" />
+      <Node X="1960" Y="250" InX="-80" InY="0" OutX="80" OutY="0" />
+      <Node X="5570" Y="250" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Fiber Name="C2 route" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="4970" Y="624" InX="-200" InY="0" OutX="200" OutY="0" />
+      <Node X="5530" Y="350" InX="-200" InY="0" OutX="200" OutY="0" />
+    </Fiber>
+    <Fiber Name="Cout amp" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="6125" Y="350" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="7225" Y="350" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Amplifier Name="Cout amp gain" X="6660" Y="350" Length="1050" Gain="5.2" />
+    <Fiber Name="Sum amp" X="0" Y="0" CoreIndex="2" CoreDiameter="5" CladdingThickness="0">
+      <Node X="5020" Y="710" InX="0" InY="0" OutX="0" OutY="0" />
+      <Node X="7225" Y="710" InX="0" InY="0" OutX="0" OutY="0" />
+    </Fiber>
+    <Amplifier Name="Sum amp gain" X="6660" Y="710" Length="1050" Gain="5.2" />
+    <Instance Name="HA1" Block="Half adder" X="700" Y="300" Flip="true" />
+    <Instance Name="HA2" Block="Half adder" X="3950" Y="600" Flip="true" />
+    <Instance Name="OR" Block="OR coupler" X="5817" Y="300" />
+    <Wire Name="Wire 1" From="HA1.sum" To="S1 amp.a" />
+    <Wire Name="Wire 2" From="S1 amp.b" To="HA2.b" />
+    <Wire Name="Wire 3" From="Cin feed.b" To="HA2.a" />
+    <Wire Name="Wire 4" From="HA1.carry" To="C1 route.a" />
+    <Wire Name="Wire 5" From="C1 route.b" To="OR.a" />
+    <Wire Name="Wire 6" From="HA2.carry" To="C2 route.a" />
+    <Wire Name="Wire 7" From="C2 route.b" To="OR.b" />
+    <Wire Name="Wire 8" From="OR.q" To="Cout amp.a" />
+    <Wire Name="Wire 9" From="HA2.sum" To="Sum amp.a" />
+    <Port Name="a" Of="HA1.a" />
+    <Port Name="b" Of="HA1.b" />
+    <Port Name="cin" Of="Cin feed.a" />
+    <Port Name="sum" Of="Sum amp.b" />
+    <Port Name="cout" Of="Cout amp.b" />
+  </Block>
+  <Instance Name="Full adder 1" Block="Full adder" X="250" Y="450" />
+  <Instance Name="Laser input 1" Block="Laser input" X="180" Y="530">
+    <Set Target="Laser" Key="Frequency" Value="105.51" />
+    <Set Target="Laser" Key="Laser.Power" Value="4" />
+    <Set Target="Laser" Key="Enabled" Value="true" />
+  </Instance>
+  <Instance Name="Laser input 2" Block="Laser input" X="180" Y="370">
+    <Set Target="Laser" Key="Frequency" Value="105.51" />
+    <Set Target="Laser" Key="Laser.Power" Value="4" />
+    <Set Target="Laser" Key="Enabled" Value="false" />
+    <Set Target="Laser" Key="Phase" Value="12.6" />
+  </Instance>
+  <Instance Name="Laser input 3" Block="Laser input" X="180" Y="830">
+    <Set Target="Laser" Key="Frequency" Value="105.51" />
+    <Set Target="Laser" Key="Laser.Power" Value="4" />
+    <Set Target="Laser" Key="Enabled" Value="true" />
+    <Set Target="Laser" Key="Phase" Value="12.6" />
+  </Instance>
+  <Instance Name="Output 1" Block="Output" X="7360" Y="860" />
+  <Instance Name="Output 2" Block="Output" X="7360" Y="500" />
+  <Wire Name="Wire 1" From="Laser input 1.out" To="Full adder 1.a" />
+  <Wire Name="Wire 2" From="Laser input 2.out" To="Full adder 1.b" />
+  <Wire Name="Wire 3" From="Laser input 3.out" To="Full adder 1.cin" />
+  <Wire Name="Wire 4" From="Full adder 1.sum" To="Output 1.in" />
+  <Wire Name="Wire 5" From="Full adder 1.cout" To="Output 2.in" />
+</Project>

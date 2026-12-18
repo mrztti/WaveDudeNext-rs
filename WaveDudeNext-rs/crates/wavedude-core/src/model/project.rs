@@ -1,4 +1,5 @@
 use super::*;
+use crate::circuit::{Component, Instance, Wire};
 use crate::rendering::scheme::ColorScheme;
 use crate::xml::{self, Node};
 
@@ -16,6 +17,10 @@ pub struct Project {
     pub parts: Vec<Part>,
     pub probes: Vec<Probe>,
     pub color_schemes: Vec<ColorScheme>,
+    /// Blocks, their placements and the waveguides between ports (see [`crate::circuit`]).
+    pub components: Vec<Component>,
+    pub instances: Vec<Instance>,
+    pub wires: Vec<Wire>,
 }
 
 /// Name for a new item: `stem n`, n the first free number from 1 (case-insensitive).
@@ -74,6 +79,9 @@ impl Project {
             parts: Vec::new(),
             probes: Vec::new(),
             color_schemes: Vec::new(),
+            components: Vec::new(),
+            instances: Vec::new(),
+            wires: Vec::new(),
         }
     }
 
@@ -99,6 +107,12 @@ impl Project {
         for p in &mut self.parts {
             p.seed = self.seed;
             p.normalize();
+        }
+        for c in &mut self.components {
+            for p in &mut c.parts {
+                p.seed = self.seed;
+                p.normalize();
+            }
         }
         for p in &mut self.probes {
             p.normalize();
@@ -205,6 +219,9 @@ impl Project {
         for c in &self.color_schemes {
             n.children.push(c.to_xml());
         }
+        n.children.extend(self.components.iter().map(Component::to_xml));
+        n.children.extend(self.instances.iter().map(Instance::to_xml));
+        n.children.extend(self.wires.iter().map(Wire::to_xml));
         n
     }
 
@@ -255,6 +272,9 @@ impl Project {
                 "Source" => p.sources.push(Source::from_xml(c)),
                 "Probe" => p.probes.push(Probe::from_xml(c)),
                 "ColorScheme" => p.color_schemes.push(ColorScheme::from_xml(c)),
+                "Block" => p.components.push(Component::from_xml(c)),
+                "Instance" => p.instances.push(Instance::from_xml(c)),
+                "Wire" => p.wires.push(Wire::from_xml(c)),
                 other => {
                     if let Some(part) = Part::from_xml(c, version) {
                         p.parts.push(part);

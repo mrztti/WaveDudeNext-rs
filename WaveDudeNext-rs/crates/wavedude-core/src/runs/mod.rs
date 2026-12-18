@@ -33,11 +33,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<ScenePixels, String> {
         };
         bgra[i * 4..i * 4 + 4].copy_from_slice(&[b, g, r, a]);
     }
-    Ok(ScenePixels { width: w, height: h, bgra, kerr: Vec::new(), dump: Vec::new() })
+    Ok(ScenePixels { width: w, height: h, bgra, kerr: Vec::new(), gain: Vec::new(), dump: Vec::new() })
 }
 
 /// The scene the engine sees: the image (or a blank canvas) with the enabled parts painted in.
 pub fn compose_scene(p: &Project) -> Result<ScenePixels, String> {
+    let p = &*p.flattened();
     let ctx = WaveContext { wave_speed: p.simulation.wave_speed, source_frequency_scale: p.simulation.source_frequency_scale };
     let bytes = if p.scene.mode == SceneMode::Image {
         if !p.scene.image_data.is_empty() {
@@ -112,6 +113,7 @@ pub struct RunSpec {
 
 impl RunSpec {
     pub fn create(p: &Project, pixels: &ScenePixels, quality: PreviewQuality) -> RunSpec {
+        let p = &*p.flattened();
         let mut scene = SceneData::new(
             pixels,
             &SceneSettings { rim: p.scene.rim(), damping_edge: p.scene.damping_edge, edges: p.scene.edges },

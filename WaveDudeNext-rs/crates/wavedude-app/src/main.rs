@@ -2,12 +2,15 @@
 //! are drawn by the GPU from the engine's palette indices; the CPU engine is the reference and the fallback.
 
 mod app;
+mod circuit_form;
+mod design;
 mod i18n;
 mod icons;
 mod picture;
 mod props;
 mod theme;
 mod ui;
+mod store;
 mod vertices;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
@@ -20,9 +23,13 @@ fn main() -> eframe::Result {
         ..WgpuSetupCreateNew::without_display_handle()
     };
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1500.0, 920.0])
-            .with_title("WaveDude Next"),
+        viewport: {
+            let v = eframe::egui::ViewportBuilder::default().with_inner_size([1500.0, 920.0]).with_title("WaveDude Next");
+            match icons::app_icon() {
+                Some(icon) => v.with_icon(icon),
+                None => v,
+            }
+        },
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: WgpuConfiguration {
             wgpu_setup: WgpuSetup::CreateNew(setup),
@@ -53,6 +60,7 @@ fn main() -> eframe::Result {
                 }
             };
             let mut app = app::WaveApp::new(cc.egui_ctx.clone(), gpu);
+            app.load_stored();
             // a project file named on the command line is opened at once
             if let Some(path) = std::env::args().nth(1) {
                 app.open_path(std::path::Path::new(&path), false);

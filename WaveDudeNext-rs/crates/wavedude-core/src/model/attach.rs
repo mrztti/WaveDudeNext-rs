@@ -14,40 +14,17 @@ pub struct GuideEnd {
     pub out: (f64, f64),
 }
 
-/// The open ends of a fibre (start, end) or of a Kerr ring's buses (left and right of each).
+/// The places light can leave a part by its waveguides: its ports, on the canvas.
 pub fn guide_ends(p: &Part) -> Vec<GuideEnd> {
-    let local: Vec<((f64, f64), (f64, f64))> = match p.kind {
-        PartKind::Fiber => {
-            let path = crate::paint::fiber_path(p);
-            let n = path.len();
-            if n < 2 {
-                return Vec::new();
-            }
-            let end = |at: (f64, f64), from: (f64, f64)| {
-                let (dx, dy) = (at.0 - from.0, at.1 - from.1);
-                let l = dx.hypot(dy).max(1e-9);
-                (at, (dx / l, dy / l))
-            };
-            vec![end(path[0], path[1]), end(path[n - 1], path[n - 2])]
-        }
-        PartKind::KerrRing => {
-            let half = p.num("BusLength") / 2.0;
-            let offset = p.num("Radius") + p.num("CoreWidth") + p.num("Gap");
-            let mut buses = vec![offset];
-            if p.flag("DropBus") {
-                buses.push(-offset);
-            }
-            buses.iter().flat_map(|&v| [((-half, v), (-1.0, 0.0)), ((half, v), (1.0, 0.0))]).collect()
-        }
-        _ => Vec::new(),
-    };
     let (sin, cos) = p.angle.to_radians().sin_cos();
     let turn = |(u, v): (f64, f64)| (cos * u - sin * v, sin * u + cos * v);
-    local
+    p.kind
+        .def()
+        .ports(p)
         .into_iter()
-        .map(|(at, out)| {
-            let w = turn(at);
-            GuideEnd { at: (p.x as f64 + w.0, p.y as f64 + w.1), out: turn(out) }
+        .map(|port| {
+            let w = turn((port.x, port.y));
+            GuideEnd { at: (p.x as f64 + w.0, p.y as f64 + w.1), out: turn(port.direction()) }
         })
         .collect()
 }

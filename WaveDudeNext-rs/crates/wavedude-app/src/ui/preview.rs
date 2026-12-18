@@ -687,7 +687,10 @@ impl Shell {
         let hl = self.app.highlight_set();
         let mut moves: Vec<(usize, i32, i32)> = Vec::new();
         let mut pick = None;
-        for (i, pr) in self.app.project.probes.iter().enumerate() {
+        // probes inside blocks are drawn too; only the project's own, which come first, can be moved
+        let flat = self.app.project.flattened();
+        let own = self.app.project.probes.len();
+        for (i, pr) in flat.probes.iter().enumerate() {
             if !pr.active || (pr.layer == ProbeLayer::Field) != (layer == 0) {
                 continue;
             }
@@ -741,10 +744,10 @@ impl Shell {
             let plot =
                 Rect::from_min_max(b.min + Vec2::new(4.0, 18.0), b.max - Vec2::new(4.0, 4.0));
             draw_graph(ui, plot, pr, &values);
-            if r.clicked() || r.drag_started() {
+            if i < own && (r.clicked() || r.drag_started()) {
                 pick = Some(Sel::Probe(i));
             }
-            if r.dragged() && s > 0.0 {
+            if i < own && r.dragged() && s > 0.0 {
                 let dv = r.drag_delta() / s;
                 moves.push((
                     i,
@@ -753,6 +756,7 @@ impl Shell {
                 ));
             }
         }
+        drop(flat);
         if let Some(sl) = pick {
             self.app.sel = sl;
         }
@@ -891,6 +895,10 @@ impl Shell {
                         .as_ref()
                         .map(|r| r.is_active())
                         .unwrap_or(false);
+                    if ui.button("Design").on_hover_text("Design view: outlines and cell lines, nothing is computed (D)").clicked() {
+                        self.app.set_design(true);
+                    }
+                    sep(ui, p.separator);
                     if icon_button(ui, &ic::RUN, "Run (F5)", true, false).clicked() {
                         self.request_run();
                     }

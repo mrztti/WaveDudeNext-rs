@@ -248,6 +248,10 @@ impl Shell {
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
+        if menu_item(ui, None, "Design view", "D", true, Some(self.app.design.on)).clicked() {
+            self.app.set_design(!self.app.design.on);
+            ui.close();
+        }
         sub_menu(ui, Some(&ic::PANES), "Panes", |ui| {
             let v = &mut self.app.view;
             for (text, flag) in [

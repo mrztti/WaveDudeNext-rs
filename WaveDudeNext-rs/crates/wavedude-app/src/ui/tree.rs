@@ -55,6 +55,8 @@ impl Shell {
                 egui::Popup::menu(&part).show(|ui| self.part_menu(ui));
                 ui.add_space(6.0);
                 let item = self.app.sel.is_item();
+                ui.menu_button("Block", |ui| self.block_menu(ui));
+                ui.add_space(6.0);
                 if icon_button(ui, &ic::MOVE_UP, "Move the item up", item, false).clicked() {
                     self.app.move_selected(-1);
                 }
@@ -127,6 +129,7 @@ impl Shell {
             InterferenceFilter,
             Absorber,
             KerrRing,
+            Amplifier,
         ] {
             entry(self, ui, k);
         }
@@ -163,6 +166,8 @@ impl Shell {
                 .show(ui, |ui| {
                     let mut pick = None;
                     let mut toggles: Vec<(Sel, bool)> = Vec::new();
+                    // what a right click on a block or an instance asked for: 0 export, 1 library, 2 edit
+                    let mut block_acts: Vec<(u8, String)> = Vec::new();
                     let mut folds: Vec<&'static str> = Vec::new();
                     let mut adds: Vec<&'static str> = Vec::new();
                     let sel = self.app.sel;
@@ -264,6 +269,30 @@ impl Shell {
                         }
                         if r.clicked() {
                             pick = target;
+                        }
+                        let block = match target {
+                            Some(Sel::Block(i)) => pr.components.get(i).map(|c| c.name.clone()),
+                            Some(Sel::Instance(i)) => pr.instances.get(i).map(|n| n.component.clone()),
+                            _ => None,
+                        };
+                        if let Some(name) = block {
+                            if r.secondary_clicked() {
+                                pick = target;
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button("Export block…").clicked() {
+                                    block_acts.push((0, name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Save to the library").on_hover_text("Keep it in the application data folder, to place in any project").clicked() {
+                                    block_acts.push((1, name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Edit block").clicked() {
+                                    block_acts.push((2, name.clone()));
+                                    ui.close();
+                                }
+                            });
                         }
                         r
                     };
@@ -449,12 +478,40 @@ impl Shell {
                         }
                     }
 
+                    if !pr.components.is_empty() {
+                        folder(ui, "Blocks", ic::OPTICAL_LOGIC.clone(), "Blocks", &mut adds, &mut folds);
+                        if !v.folded.contains("Blocks") {
+                            for (i, s) in pr.components.iter().enumerate() {
+                                row(ui, 2, ic::OPTICAL_LOGIC.clone(), &s.name, Some(Sel::Block(i)), None, false);
+                            }
+                        }
+                    }
+                    if !pr.instances.is_empty() {
+                        folder(ui, "Instances", ic::PART.clone(), "Instances", &mut adds, &mut folds);
+                        if !v.folded.contains("Instances") {
+                            for (i, s) in pr.instances.iter().enumerate() {
+                                row(ui, 2, ic::PART.clone(), &s.name, Some(Sel::Instance(i)), Some(s.enabled), !s.enabled);
+                            }
+                        }
+                    }
+                    if !pr.wires.is_empty() {
+                        folder(ui, "Wires", ic::PART.clone(), "Wires", &mut adds, &mut folds);
+                        if !v.folded.contains("Wires") {
+                            for (i, s) in pr.wires.iter().enumerate() {
+                                row(ui, 2, ic::PART.clone(), &s.name, Some(Sel::Wire(i)), Some(s.enabled), !s.enabled);
+                            }
+                        }
+                    }
+
                     if let Some(s) = pick {
                         let m = ui.input(|i| i.modifiers);
                         if (m.command || m.shift) && s.is_item() {
                             self.app.toggle_selected(s);
                         } else {
                             self.app.sel = s;
+                        }
+                        if self.app.design.on {
+                            self.app.design.picks = crate::design::Pick::from_sel(s).into_iter().collect();
                         }
                         self.app.view.active = Pane::Project;
                     }
@@ -466,6 +523,13 @@ impl Shell {
                         };
                         self.app.edit(t, key, if on { "true" } else { "false" });
                     }
+                    for (what, name) in block_acts {
+                        match what {
+                            0 => self.app.export_block(&name),
+                            1 => self.app.save_to_library(&name),
+                            _ => self.app.edit_block(&name),
+                        }
+                    }
                     for k in folds {
                         if !self.app.view.folded.remove(k) {
                             self.app.view.folded.insert(k);
@@ -476,6 +540,7 @@ impl Shell {
                             "Sources" => self.app.add_source(),
                             "Probes" => self.app.add_probe(Detector::Standard),
                             "Schemes" => self.app.add_scheme(),
+                            "Blocks" | "Instances" | "Wires" => self.app.set_design(true),
                             _ => self.app.add_part(PartKind::Rectangle),
                         }
                     }

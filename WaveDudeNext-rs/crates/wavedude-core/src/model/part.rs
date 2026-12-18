@@ -31,6 +31,7 @@ pub enum PartKind {
     FresnelLens,
     Absorber,
     KerrRing,
+    Amplifier,
 }
 
 pub const ALL_KINDS: [PartKind; 21] = [
@@ -58,58 +59,20 @@ pub const ALL_KINDS: [PartKind; 21] = [
 ];
 
 /// Kinds added by the Rust port, not part of the C# program.
-pub const EXTRA_KINDS: [PartKind; 2] = [PartKind::Absorber, PartKind::KerrRing];
+pub const EXTRA_KINDS: [PartKind; 3] = [PartKind::Absorber, PartKind::KerrRing, PartKind::Amplifier];
 
 impl PartKind {
+    /// Everything the program knows about this kind.
+    pub fn def(self) -> &'static dyn crate::parts::PartDef {
+        crate::parts::def(self)
+    }
     /// XML element name (also the C# class name without "Part").
     pub fn element(self) -> &'static str {
-        use PartKind::*;
-        match self {
-            Lens => "Lens",
-            Polygon => "Polygon",
-            Rectangle => "Rectangle",
-            Ellipse => "Ellipse",
-            Triangle => "Triangle",
-            Outline => "Outline",
-            Fiber => "Fiber",
-            BraggReflector => "BraggReflector",
-            GrinLens => "GrinLens",
-            XorGate => "XorGate",
-            AndGate => "AndGate",
-            OrGate => "OrGate",
-            ZonePlate => "ZonePlate",
-            Diffuser => "Diffuser",
-            InterferenceFilter => "InterferenceFilter",
-            SimpleGrating => "SimpleGrating",
-            FacettedGrating => "FacettedGrating",
-            MetaLens => "MetaLens",
-            MetaPrism => "MetaPrism",
-            MetaAxicon => "MetaAxicon",
-            FresnelLens => "FresnelLens",
-            Absorber => "Absorber",
-            KerrRing => "KerrRing",
-        }
+        self.def().element()
     }
     /// Stem of a new part's name ("Rectangle" gives "Rectangle 1").
     pub fn stem(self) -> &'static str {
-        use PartKind::*;
-        match self {
-            BraggReflector => "Bragg reflector",
-            GrinLens => "GRIN lens",
-            XorGate => "XOR gate",
-            AndGate => "AND gate",
-            OrGate => "OR gate",
-            ZonePlate => "Zone plate",
-            InterferenceFilter => "Interference filter",
-            SimpleGrating => "Simple grating",
-            FacettedGrating => "Facetted grating",
-            MetaLens => "Meta lens",
-            MetaPrism => "Meta prism",
-            MetaAxicon => "Meta axicon",
-            FresnelLens => "Fresnel lens",
-            KerrRing => "Kerr ring",
-            k => k.element(),
-        }
+        self.def().stem()
     }
     pub fn from_element(s: &str) -> Option<PartKind> {
         ALL_KINDS.iter().chain(&EXTRA_KINDS).copied().find(|k| k.element() == s)
@@ -118,245 +81,17 @@ impl PartKind {
         matches!(self, PartKind::XorGate | PartKind::AndGate | PartKind::OrGate)
     }
     pub fn spec(self) -> &'static [ParamDef] {
-        &specs()[self as usize]
+        static S: OnceLock<Vec<Vec<ParamDef>>> = OnceLock::new();
+        &S.get_or_init(|| ALL_KINDS.iter().chain(&EXTRA_KINDS).map(|k| k.def().params()).collect())[self as usize]
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ParamType {
-    Int,
-    Float,
-    Bool,
-    Enum(&'static [&'static str]),
-}
-
-#[derive(Clone, Debug)]
-pub struct ParamDef {
-    pub name: &'static str,
-    pub ty: ParamType,
-    pub default: f64,
-    pub min: f64,
-    pub max: f64,
-    pub category: &'static str,
-}
-
-fn f(name: &'static str, default: f64, min: f64, max: f64) -> ParamDef {
-    ParamDef { name, ty: ParamType::Float, default, min, max, category: "Shape" }
-}
-fn i(name: &'static str, default: f64, min: f64, max: f64) -> ParamDef {
-    ParamDef { name, ty: ParamType::Int, default, min, max, category: "Shape" }
-}
-fn b(name: &'static str, default: bool) -> ParamDef {
-    ParamDef { name, ty: ParamType::Bool, default: default as i32 as f64, min: 0.0, max: 1.0, category: "Shape" }
-}
-fn e(name: &'static str, names: &'static [&'static str], default: usize) -> ParamDef {
-    ParamDef { name, ty: ParamType::Enum(names), default: default as f64, min: 0.0, max: (names.len() - 1) as f64, category: "Shape" }
-}
-fn cat(mut d: ParamDef, c: &'static str) -> ParamDef {
-    d.category = c;
-    d
-}
+pub use crate::parts::{ParamDef, ParamType};
 
 pub const MAX_COATING: f64 = 50.0;
 pub const MAX_ABSORPTION: f64 = 255.0;
 pub const MIN_INDEX: f64 = 1.0;
 pub const MAX_INDEX: f64 = 2.55;
-const DIM: f64 = 16384.0;
-
-fn coating() -> Vec<ParamDef> {
-    vec![
-        cat(i("Coating", 0.0, 0.0, MAX_COATING), "Coating"),
-        cat(e("CoatingProfile", &["Layer", "Graded"], 0), "Coating"),
-        cat(b("FrontCoated", true), "Coating"),
-        cat(b("BackCoated", true), "Coating"),
-        cat(b("SidesCoated", true), "Coating"),
-    ]
-}
-
-fn material() -> Vec<ParamDef> {
-    vec![
-        cat(b("Mirror", false), "Material"),
-        cat(f("RefractiveIndex", 1.5, MIN_INDEX, MAX_INDEX), "Material"),
-        cat(i("Absorption", 0.0, 0.0, MAX_ABSORPTION), "Material"),
-        cat(i("AbsorptionRamp", 40.0, 1.0, 400.0), "Material"),
-    ]
-}
-
-fn specs() -> &'static Vec<Vec<ParamDef>> {
-    static S: OnceLock<Vec<Vec<ParamDef>>> = OnceLock::new();
-    S.get_or_init(|| {
-        use PartKind::*;
-        ALL_KINDS
-            .iter()
-            .chain(&EXTRA_KINDS)
-            .map(|&k| {
-                let mut v: Vec<ParamDef> = Vec::new();
-                match k {
-                    Lens => {
-                        v.push(f("Diameter", 200.0, 1.0, DIM));
-                        v.push(f("R1", 300.0, -100000.0, 100000.0));
-                        v.push(f("R2", -300.0, -100000.0, 100000.0));
-                        v.push(f("Thickness", 40.0, 0.0, DIM));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    FresnelLens => {
-                        v.push(f("Diameter", 500.0, 1.0, DIM));
-                        v.push(f("R1", 1500.0, -100000.0, 100000.0));
-                        v.push(f("R2", -1500.0, -100000.0, 100000.0));
-                        v.push(f("Thickness", 20.0, 0.0, DIM));
-                        v.push(i("Zones", 4.0, 1.0, 100.0));
-                        v.push(e("Division", &["EqualWidth", "EqualDepth"], 0));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    Polygon => {
-                        v.push(i("Sides", 6.0, 3.0, 64.0));
-                        v.push(f("Side", 60.0, 1.0, DIM));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    Rectangle | Ellipse => {
-                        v.push(f("Length", 60.0, 1.0, DIM));
-                        v.push(f("Width", 60.0, 1.0, DIM));
-                        v.push(b("Linked", false));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    Triangle => {
-                        v.push(f("Base", 60.0, 1.0, DIM));
-                        v.push(e("Type", &["Equilateral", "Isosceles", "Scalene"], 0));
-                        v.push(f("AngleA", 60.0, 1.0, 178.0));
-                        v.push(f("AngleB", 60.0, 1.0, 178.0));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    Outline => {
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    Fiber => {
-                        v.push(f("CoreIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                        v.push(f("CoreDiameter", 20.0, 1.0, DIM));
-                        v.push(f("CladdingIndex", 1.45, MIN_INDEX, MAX_INDEX));
-                        v.push(f("CladdingThickness", 10.0, 0.0, DIM));
-                        v.push(i("Absorption", 0.0, 0.0, MAX_ABSORPTION));
-                        v.push(i("AbsorptionRamp", 10.0, 1.0, 400.0));
-                        v.push(e("Ends", &["Flat", "Round"], 0));
-                        v.extend(coating());
-                    }
-                    BraggReflector => {
-                        v.push(i("Pairs", 10.0, 1.0, 1000.0));
-                        v.push(f("Thickness1", 10.0, 1.0, DIM));
-                        v.push(f("Thickness2", 10.0, 1.0, DIM));
-                        v.push(f("Index1", 1.5, MIN_INDEX, MAX_INDEX));
-                        v.push(f("Index2", 2.0, MIN_INDEX, MAX_INDEX));
-                        v.push(f("Width", 200.0, 1.0, DIM));
-                    }
-                    GrinLens => {
-                        v.push(f("Length", 100.0, 1.0, DIM));
-                        v.push(f("Diameter", 100.0, 1.0, DIM));
-                        v.push(f("CentreIndex", 1.8, MIN_INDEX, MAX_INDEX));
-                        v.push(f("EdgeIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                        v.extend(coating());
-                    }
-                    XorGate | AndGate | OrGate => {
-                        v.push(f("DesignFrequency", 50.0, 0.01, 255.0));
-                        v.push(i("Coating", 6.0, 0.0, MAX_COATING));
-                        v.push(f("CoreIndex", 2.55, MIN_INDEX, MAX_INDEX));
-                        v.push(f("CladdingIndex", 1.45, MIN_INDEX, MAX_INDEX));
-                        v.push(f("PortSpacing", 2.0, 0.5, 20.0));
-                        v.push(b("InputCoated", true));
-                        v.push(b("OutputCoated", true));
-                    }
-                    ZonePlate => {
-                        v.push(f("Diameter", 800.0, 1.0, DIM));
-                        v.push(f("Thickness", 32.0, 1.0, DIM));
-                        v.push(f("DesignFrequency", 50.0, 0.01, 255.0));
-                        v.push(f("FocalLength", 600.0, 1.0, 100000.0));
-                        v.push(b("Inverse", false));
-                        v.push(b("Mount", false));
-                        v.push(f("MountWidth", 200.0, 1.0, DIM));
-                        v.push(cat(i("Coating", 0.0, 0.0, MAX_COATING), "Coating"));
-                    }
-                    Diffuser => {
-                        v.push(f("Length", 50.0, 1.0, DIM));
-                        v.push(f("Width", 500.0, 1.0, DIM));
-                        v.push(f("CenterWavelength", 16.0, 2.0, 1000.0));
-                        v.push(f("Amplitude", 1.0, 0.0, 100.0));
-                        v.push(f("Sigma", 6.0, 0.5, 200.0));
-                        v.extend(material());
-                        v.extend(coating());
-                    }
-                    InterferenceFilter => {
-                        v.push(f("Length", 50.0, 1.0, DIM));
-                        v.push(f("Width", 500.0, 1.0, DIM));
-                        v.push(f("RefractiveIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                        v.extend(coating());
-                    }
-                    SimpleGrating => {
-                        v.push(i("Columns", 1.0, 1.0, 1000.0));
-                        v.push(i("Rows", 31.0, 1.0, 5000.0));
-                        v.push(f("ColumnSpacing", 16.0, 1.0, DIM));
-                        v.push(f("RowSpacing", 16.0, 1.0, DIM));
-                        v.push(f("Diameter", 2.0, 1.0, DIM));
-                        v.push(b("Mirror", true));
-                        v.push(f("RefractiveIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                    }
-                    FacettedGrating => {
-                        v.push(f("Length", 50.0, 1.0, DIM));
-                        v.push(f("Width", 500.0, 1.0, DIM));
-                        v.push(f("Pitch", 32.0, 2.0, DIM));
-                        v.push(f("Amplitude", 4.0, 0.0, 1000.0));
-                        v.push(e("Pattern", &["Sawtooth", "SquareWave", "Sinusoidal"], 0));
-                        v.push(b("Mirror", true));
-                        v.push(f("RefractiveIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                        v.extend(coating());
-                    }
-                    MetaLens | MetaPrism | MetaAxicon => {
-                        v.push(f("Length", 50.0, 1.0, DIM));
-                        v.push(f("Width", 500.0, 1.0, DIM));
-                        v.push(f("DesignFrequency", 50.0, 0.01, 255.0));
-                        v.push(f("Pitch", 4.0, 1.0, 1000.0));
-                        v.push(f("Height", 32.0, 1.0, DIM));
-                        v.push(f("PatternIndex", 2.0, MIN_INDEX, MAX_INDEX));
-                        v.push(f("RefractiveIndex", 1.5, MIN_INDEX, MAX_INDEX));
-                        match k {
-                            MetaLens => {
-                                v.push(f("FocalLength", 600.0, 1.0, 100000.0));
-                                v.push(b("Diverging", false));
-                            }
-                            MetaPrism => v.push(f("Deflection", 10.0, -60.0, 60.0)),
-                            _ => v.push(f("ConeAngle", 10.0, 0.1, 60.0)),
-                        }
-                        v.extend(coating());
-                    }
-                    Absorber => {
-                        v.push(f("Length", 120.0, 1.0, DIM));
-                        v.push(f("Width", 60.0, 1.0, DIM));
-                        v.push(cat(i("Strength", 128.0, 0.0, 255.0), "Material"));
-                        v.push(cat(f("Ramp", 2.0, 0.5, 6.0), "Material"));
-                    }
-                    KerrRing => {
-                        v.push(f("Radius", 60.0, 5.0, DIM));
-                        v.push(f("CoreWidth", 8.0, 1.0, 500.0));
-                        v.push(f("CladdingThickness", 6.0, 0.0, 500.0));
-                        v.push(f("Gap", 1.0, 0.0, 500.0));
-                        v.push(f("BusLength", 260.0, 0.0, DIM));
-                        v.push(b("DropBus", true));
-                        v.push(cat(f("CoreIndex", 2.0, MIN_INDEX, MAX_INDEX), "Material"));
-                        v.push(cat(f("CladdingIndex", 1.45, MIN_INDEX, MAX_INDEX), "Material"));
-                        v.push(cat(i("Loss", 0.0, 0.0, 64.0), "Material"));
-                        v.push(cat(f("Nonlinearity", 0.05, 0.0, 100.0), "Kerr"));
-                        v.push(cat(f("ResponseTime", 0.0, 0.0, 10000.0), "Kerr"));
-                        v.push(cat(b("NonlinearBus", false), "Kerr"));
-                    }
-                }
-                v
-            })
-            .collect()
-    })
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartPoint {
@@ -436,25 +171,7 @@ impl Part {
             layers: Vec::new(),
             seed: 0,
         };
-        match kind {
-            PartKind::Outline => {
-                p.points = vec![
-                    PartPoint { x: -40.0, y: -30.0 },
-                    PartPoint { x: 40.0, y: -30.0 },
-                    PartPoint { x: 0.0, y: 40.0 },
-                ];
-            }
-            PartKind::Fiber => {
-                p.nodes = vec![
-                    FiberNode { x: -150.0, y: 0.0, in_x: -50.0, in_y: 0.0, out_x: 50.0, out_y: 0.0 },
-                    FiberNode { x: 150.0, y: 0.0, in_x: -50.0, in_y: 0.0, out_x: 50.0, out_y: 0.0 },
-                ];
-            }
-            PartKind::InterferenceFilter => {
-                p.layers = vec![FilterLayer { thickness: 2.0, index: 1.5 }; 2];
-            }
-            _ => {}
-        }
+        kind.def().init(&mut p);
         p
     }
 
@@ -465,6 +182,36 @@ impl Part {
     /// Turns the part a quarter turn clockwise on the screen about its own position.
     pub fn rotate_90(&mut self) {
         self.angle = normalize_angle(self.angle + 90.0);
+    }
+
+    /// Puts a new node on the curve between node `k` and the next, splitting the Bézier segment where it is half way, so
+    /// that the fibre keeps exactly its shape. False when there is no such segment.
+    pub fn insert_node_after(&mut self, k: usize) -> bool {
+        let (Some(a), Some(b)) = (self.nodes.get(k).cloned(), self.nodes.get(k + 1).cloned()) else { return false };
+        let p0 = (a.x, a.y);
+        let p1 = (a.x + a.out_x, a.y + a.out_y);
+        let p2 = (b.x + b.in_x, b.y + b.in_y);
+        let p3 = (b.x, b.y);
+        let mix = |w: [f64; 4]| ((w[0] * p0.0 + w[1] * p1.0 + w[2] * p2.0 + w[3] * p3.0), (w[0] * p0.1 + w[1] * p1.1 + w[2] * p2.1 + w[3] * p3.1));
+        // de Casteljau at t = 1/2
+        let mid = mix([0.125, 0.375, 0.375, 0.125]);
+        let left = mix([0.25, 0.5, 0.25, 0.0]);
+        let right = mix([0.0, 0.25, 0.5, 0.25]);
+        self.nodes[k].out_x = (p1.0 - p0.0) / 2.0;
+        self.nodes[k].out_y = (p1.1 - p0.1) / 2.0;
+        self.nodes[k + 1].in_x = (p2.0 - p3.0) / 2.0;
+        self.nodes[k + 1].in_y = (p2.1 - p3.1) / 2.0;
+        self.nodes.insert(k + 1, FiberNode { x: mid.0, y: mid.1, in_x: left.0 - mid.0, in_y: left.1 - mid.1, out_x: right.0 - mid.0, out_y: right.1 - mid.1 });
+        true
+    }
+
+    /// Removes node `k`, never leaving fewer than two. False when nothing was removed.
+    pub fn remove_node(&mut self, k: usize) -> bool {
+        if self.nodes.len() <= 2 || k >= self.nodes.len() {
+            return false;
+        }
+        self.nodes.remove(k);
+        true
     }
 
     /// Mirrors the part left to right about the vertical line through its position.
@@ -482,31 +229,7 @@ impl Part {
     /// Mirrors what is not symmetric about the part's own u axis, in the part's own frame. A world mirror is this
     /// followed by a change of angle: `M · R(a) = R(-a) · M` for a mirror in y, and a mirror in x is that turned by 180°.
     fn mirror_local_v(&mut self) {
-        match self.kind {
-            PartKind::Outline => {
-                for p in &mut self.points {
-                    p.y = -p.y;
-                }
-            }
-            PartKind::Fiber => {
-                for n in &mut self.nodes {
-                    n.y = -n.y;
-                    n.in_y = -n.in_y;
-                    n.out_y = -n.out_y;
-                }
-            }
-            // a scalene triangle's apex leans towards the other end of its base
-            PartKind::Triangle => {
-                let (a, b) = (self.num("AngleA"), self.num("AngleB"));
-                self.set_num("AngleA", b);
-                self.set_num("AngleB", a);
-            }
-            PartKind::MetaPrism => {
-                let d = self.num("Deflection");
-                self.set_num("Deflection", -d);
-            }
-            _ => {}
-        }
+        self.kind.def().mirror(self);
     }
 
     /// Value of a parameter (0 when the kind has none of that name).
@@ -522,7 +245,10 @@ impl Part {
     pub fn set_num(&mut self, name: &str, v: f64) {
         if let Some(i) = self.idx(name) {
             self.values[i] = v;
+            // a block being built may hold its parts left of its origin for a moment; only values are clamped here
+            let at = (self.x, self.y);
             self.normalize();
+            (self.x, self.y) = at;
         }
     }
 
@@ -641,15 +367,9 @@ impl Part {
                 }
             }
         }
-        if kind == PartKind::Outline {
-            p.points.clear();
-        }
-        if kind == PartKind::Fiber {
-            p.nodes.clear();
-        }
-        if kind == PartKind::InterferenceFilter {
-            p.layers.clear();
-        }
+        p.points.clear();
+        p.nodes.clear();
+        p.layers.clear();
         let num = |c: &Node, k: &str| c.attr(k).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         for c in &n.children {
             match c.name.as_str() {

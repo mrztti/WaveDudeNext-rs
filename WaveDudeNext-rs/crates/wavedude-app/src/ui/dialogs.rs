@@ -217,6 +217,10 @@ impl Shell {
         } else if paste {
             self.app.paste();
         }
+        // the design view has keys of its own
+        if self.app.design.on {
+            return;
+        }
         let n = self.app.frame_count();
         let pos = self.app.position;
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));

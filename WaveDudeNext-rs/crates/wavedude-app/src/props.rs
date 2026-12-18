@@ -15,6 +15,10 @@ pub enum Sel {
     Part(usize),
     Probe(usize),
     Scheme(usize),
+    Instance(usize),
+    Wire(usize),
+    /// A reusable block in the project's library.
+    Block(usize),
 }
 
 impl Sel {
@@ -101,11 +105,17 @@ pub fn title(p: &Project, sel: Sel) -> String {
             .get(i)
             .map(|s| s.name.clone())
             .unwrap_or_default(),
+        Sel::Instance(i) => p.instances.get(i).map(|s| s.name.clone()).unwrap_or_default(),
+        Sel::Wire(i) => p.wires.get(i).map(|s| s.name.clone()).unwrap_or_default(),
+        Sel::Block(i) => p.components.get(i).map(|s| format!("Block {}", s.name)).unwrap_or_default(),
     }
 }
 
 pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
     match sel {
+        Sel::Instance(i) => crate::circuit_form::instance_fields(p, i),
+        Sel::Wire(i) => crate::circuit_form::wire_fields(p, i),
+        Sel::Block(i) => crate::circuit_form::block_fields(p, i),
         Sel::Project => vec![
             num("General", "Seed", "Random seed"),
             f("General", "Reseed", "New random seed", Kind::Action),
@@ -209,6 +219,7 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
                 num("Pulse", "PulseWidth", "Pulse width (cycles)"),
                 num("Pulse", "OffWidth", "Off width (cycles)"),
                 num("Pulse", "DetachAfter", "Detach after step (-1 = never)"),
+                f("Pulse", "Schedule", "On during steps (e.g. 0-3000,5000-)", Kind::Text),
                 num("Array", "SizeX", "Columns"),
                 num("Array", "SizeY", "Rows"),
                 num("Array", "SpacingX", "Column spacing"),
@@ -282,6 +293,14 @@ pub fn fields(p: &Project, sel: Sel) -> Vec<Field> {
                     &format!("Node {} (x, y, in x, in y, out x, out y)", k + 1),
                     Kind::Text,
                 ));
+                if part.kind == PartKind::Fiber {
+                    if k + 1 < part.nodes.len() {
+                        v.push(f("Nodes", &format!("ins:node:{k}"), &format!("Add a node between {} and {}", k + 1, k + 2), Kind::Action));
+                    }
+                    if part.nodes.len() > 2 {
+                        v.push(f("Nodes", &format!("del:node:{k}"), &format!("Remove node {}", k + 1), Kind::Action));
+                    }
+                }
             }
             if part.kind == PartKind::Fiber {
                 v.push(f("Nodes", "add:node", "Add a node", Kind::Action));
@@ -412,6 +431,9 @@ fn b(v: bool) -> String {
 
 pub fn get(p: &Project, sel: Sel, key: &str) -> String {
     match sel {
+        Sel::Instance(i) => crate::circuit_form::instance_get(p, i, key),
+        Sel::Wire(i) => crate::circuit_form::wire_get(p, i, key),
+        Sel::Block(i) => crate::circuit_form::block_get(p, i, key),
         Sel::Project => match key {
             "Seed" => p.seed.to_string(),
             "Description" => p.description.clone(),
@@ -503,6 +525,7 @@ pub fn get(p: &Project, sel: Sel, key: &str) -> String {
                 "PulseWidth" => fmt_num(s.pulse_width),
                 "OffWidth" => fmt_num(s.off_width),
                 "DetachAfter" => s.detach_after.to_string(),
+                "Schedule" => s.schedule.clone(),
                 "SizeX" => s.array.size_x.to_string(),
                 "SizeY" => s.array.size_y.to_string(),
                 "SpacingX" => fmt_num(s.array.spacing_x),
@@ -661,6 +684,9 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
     let fnum = || v.trim().parse::<f64>().ok();
     let inum = || v.trim().parse::<f64>().ok().map(|x| x.round() as i32);
     match sel {
+        Sel::Instance(i) => crate::circuit_form::instance_set(p, i, key, v),
+        Sel::Wire(i) => crate::circuit_form::wire_set(p, i, key, v),
+        Sel::Block(i) => crate::circuit_form::block_set(p, i, key, v),
         Sel::Project => match key {
             "Seed" => {
                 if let Some(x) = inum() {
@@ -765,6 +791,7 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                 "PulseWidth" => s.pulse_width = fnum().unwrap_or(s.pulse_width),
                 "OffWidth" => s.off_width = fnum().unwrap_or(s.off_width),
                 "DetachAfter" => s.detach_after = inum().unwrap_or(s.detach_after),
+                "Schedule" => s.schedule = v.trim().to_string(),
                 "SizeX" => s.array.size_x = inum().unwrap_or(s.array.size_x),
                 "SizeY" => s.array.size_y = inum().unwrap_or(s.array.size_y),
                 "SpacingX" => s.array.spacing_x = fnum().unwrap_or(s.array.spacing_x),
@@ -883,6 +910,14 @@ fn apply(p: &mut Project, sel: Sel, key: &str, v: &str) {
                     return;
                 }
                 _ => {}
+            }
+            if let Some(k) = key.strip_prefix("ins:node:").and_then(|s| s.parse::<usize>().ok()) {
+                part.insert_node_after(k);
+                return;
+            }
+            if let Some(k) = key.strip_prefix("del:node:").and_then(|s| s.parse::<usize>().ok()) {
+                part.remove_node(k);
+                return;
             }
             if let Some(k) = key
                 .strip_prefix("pt:")

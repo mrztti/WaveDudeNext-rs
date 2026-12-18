@@ -119,6 +119,8 @@ pub struct Source {
     pub pulse_width: f64,
     pub off_width: f64,
     pub detach_after: i32,
+    /// Steps during which the source is on, as `from-to` ranges (`0-3000,4000-`); empty means always. A Rust addition.
+    pub schedule: String,
     pub array: SourceArray,
     /// Present for a laser; the source array is then unused.
     pub laser: Option<Laser>,
@@ -140,6 +142,7 @@ impl Source {
             pulse_width: 10.0,
             off_width: 10.0,
             detach_after: -1,
+            schedule: String::new(),
             array: SourceArray::default(),
             laser: None,
         }
@@ -180,6 +183,9 @@ impl Source {
         put_f(&mut n, "PulseWidth", self.pulse_width, d.pulse_width);
         put_f(&mut n, "OffWidth", self.off_width, d.off_width);
         put_i(&mut n, "DetachAfter", self.detach_after, d.detach_after);
+        if !self.schedule.is_empty() {
+            n.set("Schedule", self.schedule.clone());
+        }
         let a = &self.array;
         let da = SourceArray::default();
         if *a != da {
@@ -222,6 +228,7 @@ impl Source {
         s.pulse_width = get_f(n, "PulseWidth", s.pulse_width);
         s.off_width = get_f(n, "OffWidth", s.off_width);
         s.detach_after = get_i(n, "DetachAfter", s.detach_after);
+        s.schedule = get_s(n, "Schedule", "");
         if let Some(a) = n.child("Array") {
             let d = SourceArray::default();
             s.array = SourceArray {
@@ -287,4 +294,17 @@ impl Source {
         }
         out
     }
+}
+
+/// Reads a schedule: comma separated `from-to` step ranges, either side of the dash optional. Unreadable ranges are
+/// left out.
+pub fn parse_schedule(s: &str) -> Vec<(f64, f64)> {
+    s.split([',', ';'])
+        .filter_map(|r| {
+            let (a, b) = r.trim().split_once('-')?;
+            let side = |t: &str, open: f64| if t.trim().is_empty() { Some(open) } else { t.trim().parse::<f64>().ok() };
+            let (a, b) = (side(a, 0.0)?, side(b, f64::INFINITY)?);
+            (b > a).then_some((a, b))
+        })
+        .collect()
 }

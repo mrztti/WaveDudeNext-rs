@@ -14,6 +14,8 @@ pub struct ScenePixels {
     pub bgra: Vec<u8>,
     /// Kerr coefficient and response time per pixel; empty unless a part is nonlinear.
     pub kerr: Vec<[f32; 2]>,
+    /// Retention surplus per pixel (amplifiers); empty unless a part amplifies.
+    pub gain: Vec<f32>,
     /// Coverage of absorber parts (they change no index, so the outline needs its own mask); empty without one.
     pub dump: Vec<u8>,
 }
@@ -25,7 +27,7 @@ impl ScenePixels {
             px[2] = red;
             px[3] = 255;
         }
-        ScenePixels { width, height, bgra, kerr: Vec::new(), dump: Vec::new() }
+        ScenePixels { width, height, bgra, kerr: Vec::new(), gain: Vec::new(), dump: Vec::new() }
     }
     pub fn set_bgra(&mut self, x: usize, y: usize, v: [u8; 4]) {
         let i = (y * self.width + x) * 4;
@@ -94,7 +96,8 @@ impl SceneData {
                 let n = if r == 0 { MIRROR_INDEX as f64 } else { (r as f64 / 100.0).clamp(1.0, 10.0) };
                 let speed = 1.0 / n;
                 cc[y * w + x] = (speed * speed) as f32;
-                cd[y * w + x] = (1.0 - b as f64 / 255.0) as f32;
+                let surplus = p.gain.get(y * w + x).copied().unwrap_or(0.0) as f64;
+                cd[y * w + x] = (1.0 - b as f64 / 255.0 + surplus) as f32;
                 if g > 0 {
                     image_sources.push(ImageSource { x, y, level: g });
                 }

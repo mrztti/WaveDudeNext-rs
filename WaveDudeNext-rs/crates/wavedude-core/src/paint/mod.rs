@@ -5,7 +5,7 @@ pub mod shapes;
 pub use shapes::*;
 
 use crate::engine::ScenePixels;
-use crate::model::{Part, PartKind};
+use crate::model::Part;
 use rayon::prelude::*;
 
 const SUPER: usize = 4;
@@ -39,10 +39,13 @@ fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &Wave
     let (sin, cos) = part.angle.to_radians().sin_cos();
     let (px, py) = (part.x as f64, part.y as f64);
     // the extra planes exist only once a part needs them; later parts then overwrite what they cover
-    if part.kind == PartKind::KerrRing && part.num("Nonlinearity") > 0.0 && pixels.kerr.is_empty() {
+    if part.kind.def().needs_kerr(part) && pixels.kerr.is_empty() {
         pixels.kerr = vec![[0.0; 2]; w * h];
     }
-    if part.kind == PartKind::Absorber && pixels.dump.is_empty() {
+    if part.kind.def().amplifies(part) && pixels.gain.is_empty() {
+        pixels.gain = vec![0.0; w * h];
+    }
+    if part.kind.def().keeps_index() && pixels.dump.is_empty() {
         pixels.dump = vec![0; w * h];
     }
     let rows = &mut pixels.bgra[y0 * w * 4..(y1 + 1) * w * 4];
@@ -50,11 +53,15 @@ fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &Wave
         true => (y0..=y1).map(|_| None).collect(),
         false => pixels.kerr[y0 * w..(y1 + 1) * w].chunks_mut(w).map(Some).collect(),
     };
-    let mut dump_rows: Vec<Option<&mut [u8]>> = match pixels.dump.is_empty() || part.kind != PartKind::Absorber {
+    let mut gain_rows: Vec<Option<&mut [f32]>> = match pixels.gain.is_empty() || !part.kind.def().amplifies(part) {
+        true => (y0..=y1).map(|_| None).collect(),
+        false => pixels.gain[y0 * w..(y1 + 1) * w].chunks_mut(w).map(Some).collect(),
+    };
+    let mut dump_rows: Vec<Option<&mut [u8]>> = match pixels.dump.is_empty() || !part.kind.def().keeps_index() {
         true => (y0..=y1).map(|_| None).collect(),
         false => pixels.dump[y0 * w..(y1 + 1) * w].chunks_mut(w).map(Some).collect(),
     };
-    rows.par_chunks_mut(w * 4).zip(kerr_rows.par_iter_mut()).zip(dump_rows.par_iter_mut()).enumerate().for_each(|(ry, ((row, kerr), dump))| {
+    rows.par_chunks_mut(w * 4).zip(kerr_rows.par_iter_mut()).zip(dump_rows.par_iter_mut()).zip(gain_rows.par_iter_mut()).enumerate().for_each(|(ry, (((row, kerr), dump), gain))| {
         let y = y0 + ry;
         for x in x0..=x1 {
             let to_frame = |fx: f64, fy: f64| {
@@ -70,7 +77,7 @@ fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &Wave
             if let Some(m) = centre {
                 if depth > 2.0 {
                     apply(px4, &[Some(m)]);
-                    mark(x, &[Some(m)], kerr, dump);
+                    mark(x, &[Some(m)], kerr, dump, gain);
                     continue;
                 }
             }
@@ -89,18 +96,21 @@ fn paint_part(pixels: &mut ScenePixels, background: f64, part: &Part, ctx: &Wave
             }
             if any {
                 apply(px4, &samples);
-                mark(x, &samples, kerr, dump);
+                mark(x, &samples, kerr, dump, gain);
             }
         }
     });
 }
 
 /// Writes the extra planes of a pixel from its samples.
-fn mark(x: usize, samples: &[Option<Material>], kerr: &mut Option<&mut [[f32; 2]]>, dump: &mut Option<&mut [u8]>) {
+fn mark(x: usize, samples: &[Option<Material>], kerr: &mut Option<&mut [[f32; 2]]>, dump: &mut Option<&mut [u8]>, gain: &mut Option<&mut [f32]>) {
     let n = samples.len() as f64;
     let hits = samples.iter().flatten();
     if let Some(d) = dump {
         d[x] = d[x].max((hits.clone().count() as f64 / n * 255.0).round() as u8);
+    }
+    if let Some(g) = gain {
+        g[x] += (hits.clone().map(|m| m.gain).sum::<f64>() / n) as f32;
     }
     let Some(k) = kerr else { return };
     // whatever this part paints replaces the material there; an index-keeping part leaves it

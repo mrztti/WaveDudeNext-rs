@@ -1,6 +1,7 @@
 //! The window: menu bar, the Project and Properties panes, the preview with its timeline and transport bar, the
 //! status bar. The pieces live in the child modules; this file holds the layout, the keyboard and the form.
 
+mod design;
 mod dialogs;
 mod menu;
 mod preview;
@@ -95,6 +96,7 @@ impl eframe::App for Shell {
         let started = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         self.app.tick();
+        self.app.save_stored();
         self.shortcuts(&ctx);
         self.extra_keys(&ctx);
         self.drop_files(&ctx);
@@ -139,15 +141,21 @@ impl eframe::App for Shell {
                     }
                 });
         }
-        egui::Panel::bottom("transport")
-            .frame(flat(p.tool))
-            .show(ui, |ui| self.transport(ui));
-        egui::Panel::bottom("timeline")
-            .frame(flat(p.tool))
-            .show(ui, |ui| self.timeline(ui));
-        egui::CentralPanel::default()
-            .frame(flat(p.document))
-            .show(ui, |ui| self.preview(ui));
+        if self.app.design.on {
+            egui::CentralPanel::default()
+                .frame(flat(p.document))
+                .show(ui, |ui| self.design_view(ui));
+        } else {
+            egui::Panel::bottom("transport")
+                .frame(flat(p.tool))
+                .show(ui, |ui| self.transport(ui));
+            egui::Panel::bottom("timeline")
+                .frame(flat(p.tool))
+                .show(ui, |ui| self.timeline(ui));
+            egui::CentralPanel::default()
+                .frame(flat(p.document))
+                .show(ui, |ui| self.preview(ui));
+        }
         self.about_window(&ctx);
         self.memory_warning(&ctx);
         self.manual_window(&ctx);
@@ -164,6 +172,10 @@ impl Shell {
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
         let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
         let (ungroup, group) = ctx.input_mut(|i| (i.consume_shortcut(&cmd_shift(Key::G)), i.consume_shortcut(&cmd(Key::G))));
+        let design = !editing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::D));
+        if design {
+            self.app.set_design(!self.app.design.on);
+        }
         if ungroup && !editing {
             self.app.ungroup_selected();
         } else if group && !editing {
@@ -198,17 +210,27 @@ impl Shell {
         if new {
             self.app.new_project();
         }
+        let designing = self.app.design.on;
         if dup {
-            self.app.duplicate_selected();
+            if designing {
+                self.app.design_duplicate();
+            } else {
+                self.app.duplicate_selected();
+            }
         }
         if run {
+            self.app.set_design(false);
             self.request_run();
         }
-        if space {
+        if space && !designing {
             self.toggle_playback();
         }
         if del {
-            self.app.remove_selected();
+            if designing && !self.app.design.picks.is_empty() {
+                self.app.design_delete();
+            } else {
+                self.app.remove_selected();
+            }
         }
     }
 

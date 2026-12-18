@@ -16,3 +16,4 @@ bytemuck = { version = "1", features = ["derive"] }
 rfd = { version = "0.15", default-features = false }
 log = "0.4"
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

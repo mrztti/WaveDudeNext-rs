@@ -248,6 +248,10 @@ pub const ABSORBER: Icon = outline(
     "Absorber",
     "M2.5,3.5 H13.5 V11.5 H2.5 Z M6,11.5 L9,3.5 M9,11.5 L12,3.5 M12,11.5 L13.5,7.5",
 );
+pub const AMPLIFIER: Icon = outline(
+    "Amplifier",
+    "M2.5,3.5 V11.5 L12.5,7.5 Z M0,7.5 H2.5 M12.5,7.5 H15",
+);
 pub const KERR_RING: Icon = outline(
     "KerrRing",
     "M3.5,7 A4,4 0 1 0 11.5,7 A4,4 0 1 0 3.5,7 M0,13.5 H15",
@@ -411,6 +415,7 @@ pub fn for_part(kind: PartKind) -> Icon {
         FresnelLens => FRESNEL_LENS,
         Absorber => ABSORBER,
         KerrRing => KERR_RING,
+        Amplifier => AMPLIFIER,
     }
 }
 
@@ -525,3 +530,43 @@ pub const FRAME_MEMORY: Icon = outline("FrameMemory", "M2.5,4.5 H13.5 V11.5 H2.5
 
 /// An empty icon, for the icon column of a menu entry that has none.
 pub const BLANK: Icon = outline("Blank", "");
+
+/// The Rust build's own icon: the ripple pattern on a dark rusty brown square.
+const APP_ICON_SOURCE: &[u8] =
+    include_bytes!("../assets/icons/macos-icon-iOS-Default-1024x1024@1x.png");
+
+/// The application's window/taskbar icon, or none where the system already has one: inside a macOS bundle the Dock shows the
+/// icon compiled from the `.icon` file, and a window icon would replace it.
+pub fn app_icon() -> Option<eframe::egui::IconData> {
+    let decoded = image::load_from_memory(APP_ICON_SOURCE).expect("app icon asset is a valid PNG").to_rgba8();
+    if cfg!(target_os = "macos") {
+        let bundled = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS"));
+        return (!bundled).then(|| mac_shaped(&decoded));
+    }
+    let (width, height) = decoded.dimensions();
+    Some(eframe::egui::IconData { rgba: decoded.into_raw(), width, height })
+}
+
+/// The artwork as macOS draws its icons when it is given a plain picture: a rounded square of 80 % of the canvas, the rest
+/// transparent, so that it sits in the Dock as large as the others.
+fn mac_shaped(src: &image::RgbaImage) -> eframe::egui::IconData {
+    let size = 1024u32;
+    let inner = 824u32;
+    let margin = (size - inner) / 2;
+    let art = image::imageops::resize(src, inner, inner, image::imageops::FilterType::Lanczos3);
+    let radius = inner as f32 * 0.2237;
+    let mut out = image::RgbaImage::new(size, size);
+    for y in 0..inner {
+        for x in 0..inner {
+            // distance inside the rounded square: positive inside, one pixel of antialiasing at the edge
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (cx, cy) = (px.clamp(radius, inner as f32 - radius), py.clamp(radius, inner as f32 - radius));
+            let inside = radius - ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            let cover = (inside + 0.5).clamp(0.0, 1.0);
+            let mut p = *art.get_pixel(x, y);
+            p.0[3] = (p.0[3] as f32 * cover) as u8;
+            out.put_pixel(x + margin, y + margin, p);
+        }
+    }
+    eframe::egui::IconData { rgba: out.into_raw(), width: size, height: size }
+}
